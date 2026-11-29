@@ -38,6 +38,7 @@ import { UnsavedGuardProvider, useUnsavedGuard } from './components/UnsavedGuard
 import { announceGoogleReturn, findScreenAccount, withoutGoogleReturn } from './googleReturn';
 import Home from './pages/Home';
 import Login from './pages/Login';
+import ResetPassword from './pages/ResetPassword';
 import Setup from './pages/Setup';
 import { AdminProvider, useAdmin } from './state';
 import '../styles/admin.css';
@@ -134,6 +135,10 @@ function AuthGate() {
   const toast = useToast();
   const toastRef = useLatest(toast);
   const wasSignedIn = useRef(false);
+  const location = useLocation();
+  const navigate = useNavigate();
+  // The page an emailed reset link opens (/admin/reset?t=...), signed in or not.
+  const onResetPage = /^\/admin\/reset\/?$/.test(location.pathname);
 
   useEffect(() => {
     let cancelled = false;
@@ -188,6 +193,18 @@ function AuthGate() {
     );
   }
   if (gate.auth.setupRequired) return <Setup onDone={onSignedIn} onRecheck={() => setAttempt((n) => n + 1)} />;
+  if (onResetPage) {
+    return (
+      <ResetPassword
+        onDone={() => {
+          // Signed in now: the dashboard opens on Home, and the link leaves the address bar.
+          navigate('/admin', { replace: true });
+          onSignedIn();
+        }}
+        onBack={() => navigate('/admin', { replace: true })}
+      />
+    );
+  }
   if (!gate.auth.authenticated) return <Login onDone={onSignedIn} />;
   return <Shell onSignedOut={onSignedOut} />;
 }

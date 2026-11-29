@@ -191,18 +191,17 @@ function wantsPage(req: Request): boolean {
 
 /**
  * What a connection sets up, on top of what the token exchange already stored. Returns the host's new
- * time zone when connecting changed it (a host who followed their device now follows their calendar,
- * SPEC 4.6), so the page can say so. Only the host's first account ever switches the zone mode; an extra
+ * time zone when connecting changed it, so the page can say so. That only happens for a host who chose
+ * "Follow Google Calendar" before: connecting never changes the zone mode. A host who follows their device
+ * keeps following it (the owner asked for that, 2026-11-29), whatever zone the calendar has. An extra
  * account never changes the zone or the address.
  */
-async function finishConnection(ctx: Ctx, hostId: string, accountId: string, firstConnect: boolean): Promise<string | null> {
+async function finishConnection(ctx: Ctx, hostId: string, accountId: string): Promise<string | null> {
   const host = await getHost(ctx, hostId);
   const ref = host ? findAccount(host, { id: accountId }) : null;
   if (!host || !ref || !ref.main || !host.google) return null;
   const zoneBefore = host.timezone;
   const noSelection = (host.google.busyCalendarIds ?? []).length === 0 || !host.google.writeCalendarId;
-  // Someone who let their zone follow their device now has a better source: their calendar.
-  const followGoogle = firstConnect && host.timezoneMode === 'device';
   // The owner starts without an address of their own (first-run setup never asks for one), and
   // booking notices and alerts go to the host's address. Until they choose another under Team,
   // the account they just connected is where to reach them.
@@ -210,7 +209,7 @@ async function finishConnection(ctx: Ctx, hostId: string, accountId: string, fir
   const adoptEmail =
     !isEmail(host.email) && isEmail(account) && !(await listHosts(ctx)).some((h) => h.id !== hostId && h.email.toLowerCase() === account.toLowerCase());
   let current = host;
-  if (noSelection || followGoogle || adoptEmail) {
+  if (noSelection || adoptEmail) {
     const saved = await updateHost(ctx, hostId, (h) => {
       if (!h.google || mainOf(h)?.account.id !== accountId) return h;
       const google = { ...h.google };
@@ -220,7 +219,6 @@ async function finishConnection(ctx: Ctx, hostId: string, accountId: string, fir
         ...h,
         google,
         email: adoptEmail && !isEmail(h.email) ? account : h.email,
-        timezoneMode: followGoogle && h.timezoneMode === 'device' ? 'google' : h.timezoneMode,
       };
     });
     if (saved) current = saved;
@@ -236,7 +234,7 @@ async function afterConnection(ctx: Ctx, result: GoogleAuthResult, viaLink: bool
   let zone: string | null = null;
   if (result.accountId) {
     try {
-      zone = await finishConnection(ctx, hostId, result.accountId, result.firstConnect === true);
+      zone = await finishConnection(ctx, hostId, result.accountId);
     } catch (err) {
       // The connection itself is saved. Defaults and the zone catch up on the next save or scheduled run.
       ctx.log('warn', 'google: could not finish setting up a new connection', { hostId, error: err instanceof Error ? err.name : 'unknown' });

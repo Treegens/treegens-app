@@ -1,6 +1,7 @@
 /**
  * The one-time changes to the live data: the setup of the short links (docs: README, "Short links"), and
- * at the end of the file the move of the voice assistant off the old default model.
+ * after it the move of the voice assistant off the old default model, the hours moves, and the move of every
+ * host who followed Google Calendar's time zone back to following their device.
  *
  *   jimicohen.com/meet  opens a meeting with the owner alone: the starter "Meeting" (renamed "Meeting with
  *                       Jimi" while it still has its starter title), or another solo meeting of theirs. The
@@ -346,4 +347,40 @@ export async function runOwnerAllDayMove(ctx: Ctx, opts?: { readMarker?: boolean
   OWNER_HOURS_DONE.add(ctx.kv);
   ctx.log('info', 'owner hours: one-time move done', { schedules, eventTypes });
   return { schedules, eventTypes };
+}
+
+// ───────────────────────── time zones follow the device ─────────────────────────
+
+export const ZONE_MOVE_MARKER = `${KEYS.migrationPrefix}zone-follows-device-v1`;
+const ZONE_MOVE_DONE = new WeakSet<KV>();
+
+/**
+ * The owner asked for the time zone to be the one they are in, automatically (2026-11-29). Until then the first
+ * Google connection moved a host who followed their device over to "Follow Google Calendar", which kept the
+ * calendar's zone however far they travelled. Once: every host in "google" mode goes back to "device". The zone
+ * itself stays as it is until their next visit to the dashboard or their own page reports the device's zone.
+ * A host who chose "Keep it fixed" is left alone. Run and guarded like the moves above; logs counts only.
+ */
+export async function runZoneFollowsDeviceMove(ctx: Ctx, opts?: { readMarker?: boolean }): Promise<{ moved: number; hosts: number } | 'already_done'> {
+  if (!opts?.readMarker && ZONE_MOVE_DONE.has(ctx.kv)) return 'already_done';
+  if (await ctx.kv.getJSON(ZONE_MOVE_MARKER)) {
+    ZONE_MOVE_DONE.add(ctx.kv);
+    return 'already_done';
+  }
+  const hosts = await listHosts(ctx);
+  let moved = 0;
+  for (const host of hosts) {
+    // Read first, so a host with nothing to change is not written to.
+    if (host.timezoneMode !== 'google') continue;
+    let changed = false; // decided inside the write, which may run again on a conflict
+    await updateHost(ctx, host.id, (fresh) => {
+      changed = fresh.timezoneMode === 'google';
+      return changed ? { ...fresh, timezoneMode: 'device' } : fresh;
+    });
+    if (changed) moved++;
+  }
+  await ctx.kv.setJSON(ZONE_MOVE_MARKER, { at: ctx.now().toISOString(), moved, hosts: hosts.length }, { onlyIfNew: true });
+  ZONE_MOVE_DONE.add(ctx.kv);
+  ctx.log('info', 'time zones: one-time move done', { moved, hosts: hosts.length });
+  return { moved, hosts: hosts.length };
 }

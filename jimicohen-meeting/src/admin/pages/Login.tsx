@@ -5,17 +5,17 @@ import { ApiFailure, errorMessage, login } from '../../lib/api';
 import { Button, Field } from '../../ui';
 import { AuthLayout, PasswordInput } from '../components/AuthLayout';
 import { Notice } from '../components/Page';
-import Setup from './Setup';
+import Forgot from './Forgot';
 
 export default function Login({ onDone }: { onDone: () => void }) {
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
-  // "Forgot your password?": a new setup code replaces it (POST /auth/setup on a dashboard that exists).
+  // "Forgot your password?": a link by email, or a new setup code when email cannot reach the owner.
   const [resetting, setResetting] = useState(false);
 
-  if (resetting) return <Setup mode="reset" onDone={onDone} onBack={() => setResetting(false)} />;
+  if (resetting) return <Forgot onDone={onDone} onBack={() => setResetting(false)} />;
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();

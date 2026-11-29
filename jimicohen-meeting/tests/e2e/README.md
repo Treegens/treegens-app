@@ -111,7 +111,7 @@ the page and then what was stored (or sent), read back through `s.kv`, `s.outbox
 
 | file | what it covers |
 |---|---|
-| `admin-auth` | first run (wrong setup code, short password, checklist, second setup refused), sign out and in with the deep link kept, a password change signing out the other browser; the owner's zone following the device, then Google, then fixed |
+| `admin-auth` | first run (wrong setup code, short password, checklist, second setup refused), sign out and in with the deep link kept, a password change signing out the other browser; "Forgot your password?" by email (the link, a newer link ending the older, the reset page, signed in here and out everywhere else, used once, at 390) and without email (the setup code way, said plainly); the owner's zone following the device, also after connecting Google, then Google when chosen, then fixed |
 | `admin-events` | solo, together and round robin event types made in the browser, every tab of the editor, values kept over a reload, server refusals on the right field and tab, reorder, duplicate, pause, delete refused with upcoming bookings; weekly hours, date overrides and a second schedule against the times the public page offers |
 | `admin-design` | every design control, the preview and then the public page read through computed styles, logo and cover upload, wording, custom CSS, undo, discard, the unsaved-changes guard (also with a slow Back), the contrast warning and its Fix |
 | `admin-team` | a co-host added, their private link opened in another browser (Google as a different account, calendars, hours, zone, ICS feed), a joint meeting offering only shared free time, one whose hours never meet (said on Home and on the Hosts and Scheduling tabs, and quietly when the check fails), edit details, disconnect and reconnect, a new link, removal refused while in use |
@@ -187,7 +187,7 @@ Playwright: `await page.getByRole(...).waitFor()`.
 | `s.clearOutbox()`, `s.waitForOutbox(filter, { count, timeout })` | |
 | `s.setClock(iso)`, `s.advanceClock({ days, hours, minutes })`, `s.now()` | the frozen server clock. Open pages follow. `setClock(null)` returns to real time. |
 | `s.runJobs()` | what the cron function does (due reminders, housekeeping), then `settle()` |
-| `s.runOneTimeMoves()` | the one-time short link setup, which only the published deploy's scheduled function runs (`runJobs()` never does); returns its report, or `'already_done'` |
+| `s.runOneTimeMoves()` | the one-time moves (short link setup, assistant model, open hours, time zones), which only the published deploy's scheduled function runs (`runJobs()` never does); returns the short link report, or `'already_done'` |
 | `s.shortUrl(name, { origin })`, `s.fetchHtml(url, { userAgent })`, `metaOf(html)` | the address of `/meet` or `/pod` the way jimicohen.com reaches it; a plain request without scripts, as a link preview crawler makes it; the title, meta tags and links of a page's head |
 | `s.jobs(filter)`, `s.calls()`, `s.bookings(filter)` | queued jobs, calls placed through mock Twilio (with our call record), every booking with `manageToken` and `manageUrl` |
 | `s.kv(key)`, `s.kvKeys(prefix)` | raw look into the store, for example `s.kv('hosts')` |

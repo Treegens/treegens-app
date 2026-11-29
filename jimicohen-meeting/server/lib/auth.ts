@@ -6,7 +6,7 @@
  */
 import { randomInt } from 'node:crypto';
 import type { Host } from '../../shared/types';
-import { hashPassword, hmacHex, safeEqual, sha256Hex, signPayload, verifyPayload } from './crypto';
+import { hashPassword, hmacHex, randomToken, safeEqual, sha256Hex, signPayload, verifyPayload } from './crypto';
 import { BASE_PATH, type Ctx } from './ctx';
 import { HttpError } from './http';
 import { getHost, KEYS } from './repo';
@@ -37,9 +37,26 @@ export interface AdminAuth {
    * record made before it was kept: setupCodeHash stands for the list then.
    */
   usedSetupCodeHashes?: string[];
-  /** when a new setup code last replaced the password */
+  /** when a new setup code (or an emailed link) last replaced the password */
   passwordResetAt?: string;
+  /**
+   * The link "Forgot your password?" emailed last: only a keyed hash of its token is kept, with when it ends.
+   * A new request replaces it, and it is removed once used or once the password changes any other way.
+   */
+  emailReset?: EmailReset | null;
 }
+
+export interface EmailReset {
+  tokenHash: string;
+  expiresAt: string;
+  requestedAt: string;
+}
+
+/** How long an emailed reset link works. */
+export const EMAIL_RESET_TTL_MIN = 30;
+/** 32 random bytes, base64url: 43 characters. */
+const EMAIL_RESET_TOKEN_BYTES = 32;
+const EMAIL_RESET_PURPOSE = 'admin-reset-link';
 
 /** The setup code hashes that may never set a password again. */
 function spentSetupCodes(admin: AdminAuth): Set<string> {
@@ -132,6 +149,8 @@ export async function resetAdminPassword(ctx: Ctx, newPassword: string, setupCod
       setupCodeHash: wanted,
       usedSetupCodeHashes: [...spent, wanted],
       passwordResetAt: ctx.now().toISOString(),
+      // A link emailed earlier has nothing left to do.
+      emailReset: null,
     };
   });
   if (!outcome) return null;
@@ -142,8 +161,59 @@ export async function resetAdminPassword(ctx: Ctx, newPassword: string, setupCod
 export async function changeAdminPassword(ctx: Ctx, newPassword: string): Promise<AdminAuth | null> {
   if (!(await getAdminAuth(ctx))) return null;
   const passwordHash = await hashPassword(newPassword);
-  const outcome = await mutateAdminAuth(ctx, (current) => ({ ...current, passwordHash, passwordVersion: current.passwordVersion + 1 }));
+  const outcome = await mutateAdminAuth(ctx, (current) => ({ ...current, passwordHash, passwordVersion: current.passwordVersion + 1, emailReset: null }));
   return outcome?.after ?? null;
+}
+
+// ───────────────────────── forgotten password: the emailed link ─────────────────────────
+
+function emailResetHash(ctx: Ctx, token: string): string {
+  return hmacHex(ctx, EMAIL_RESET_PURPOSE, token);
+}
+
+/**
+ * A new reset link for the dashboard: a random token whose keyed hash is stored with an end time, replacing
+ * any link asked for before. Answers the token (to be emailed, never stored or logged), or null before setup.
+ */
+export async function issueEmailReset(ctx: Ctx): Promise<{ token: string; expiresAt: string } | null> {
+  const token = randomToken(EMAIL_RESET_TOKEN_BYTES);
+  const expiresAt = new Date(ctx.now().getTime() + EMAIL_RESET_TTL_MIN * 60_000).toISOString();
+  const pending: EmailReset = { tokenHash: emailResetHash(ctx, token), expiresAt, requestedAt: ctx.now().toISOString() };
+  const outcome = await mutateAdminAuth(ctx, (current) => ({ ...current, emailReset: pending }));
+  return outcome?.after ? { token, expiresAt } : null;
+}
+
+/** Ends the link emailed last, if there is one (a new request that cannot be emailed still ends it). */
+export async function clearEmailReset(ctx: Ctx): Promise<void> {
+  await mutateAdminAuth(ctx, (current) => (current.emailReset ? { ...current, emailReset: null } : null));
+}
+
+/** True when `token` is the one of the link emailed last and that link has not ended. Compared in constant time. */
+export function emailResetMatches(ctx: Ctx, admin: AdminAuth | null, token: unknown): boolean {
+  if (!admin || typeof token !== 'string' || token.length < 32 || token.length > 512) return false;
+  const pending = admin.emailReset;
+  if (!pending || typeof pending.tokenHash !== 'string' || typeof pending.expiresAt !== 'string') return false;
+  const ends = Date.parse(pending.expiresAt);
+  if (!Number.isFinite(ends) || ends <= ctx.now().getTime()) return false;
+  return safeEqual(emailResetHash(ctx, token), pending.tokenHash);
+}
+
+/**
+ * Forgotten password, by the emailed link: the same as a reset with a new setup code. The password is
+ * replaced and its version bumped, which signs every existing session out, and the link is used up.
+ * 'invalid' when the link is not (or no longer) the current one, or has ended; null before setup.
+ */
+export async function resetAdminPasswordByEmail(ctx: Ctx, token: string, newPassword: string): Promise<AdminAuth | 'invalid' | null> {
+  if (!emailResetMatches(ctx, await getAdminAuth(ctx), token)) return 'invalid';
+  const passwordHash = await hashPassword(newPassword);
+  // Checked again on the record that is written: two saves with one link cannot both win.
+  const outcome = await mutateAdminAuth(ctx, (current) =>
+    emailResetMatches(ctx, current, token)
+      ? { ...current, passwordHash, passwordVersion: current.passwordVersion + 1, passwordResetAt: ctx.now().toISOString(), emailReset: null }
+      : null,
+  );
+  if (!outcome) return null;
+  return outcome.after ?? 'invalid';
 }
 
 // ───────────────────────── session cookie ─────────────────────────

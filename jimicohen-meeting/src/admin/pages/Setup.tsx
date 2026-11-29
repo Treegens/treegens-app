@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import type { FormEvent } from 'react';
+import type { FormEvent, ReactNode } from 'react';
 import { ArrowRight, Globe } from 'lucide-react';
 import { ApiFailure, errorMessage, setup } from '../../lib/api';
 import { detectZone, zoneLabel } from '../../lib/tz';
@@ -20,13 +20,15 @@ export interface SetupProps {
   mode?: 'first-run' | 'reset';
   /** reset only: back to the sign-in screen */
   onBack?: () => void;
+  /** reset only: said above the instructions (why the setup code is the way this time) */
+  notice?: ReactNode;
 }
 
 /**
  * First run: the one-time setup code plus a new password. Signs in and lands on Home.
  * Reset: the same form with a NEW setup code replaces a forgotten password and signs every other device out.
  */
-export default function Setup({ onDone, onRecheck, mode = 'first-run', onBack }: SetupProps) {
+export default function Setup({ onDone, onRecheck, mode = 'first-run', onBack, notice }: SetupProps) {
   const resetting = mode === 'reset';
   const zone = useMemo(() => detectZone(), []);
   const [code, setCode] = useState('');
@@ -79,6 +81,7 @@ export default function Setup({ onDone, onRecheck, mode = 'first-run', onBack }:
       }
     >
       <form className="adm-auth__fields" onSubmit={submit} noValidate>
+        {resetting ? notice : null}
         {resetting ? (
           <Notice tone="info" title="First, give this site a new setup code">
             <ol style={{ margin: '4px 0 0', paddingLeft: '1.25em' }}>

@@ -68,15 +68,28 @@ No secrets live in this repository.
   is not held back by that cap, so strangers cannot lock the owner out of the devices they already use. A brand
   new device can still be told to wait while someone is guessing hard; then sign in from a device you used before,
   wait an hour, or use a new setup code as below (setup codes have no shared cap).
-- **Forgot your password?** Choose a new setup code and deploy its hash. The stored dashboard data stays as it is.
+- **Forgot your password?** On the sign-in screen, press **Forgot your password?**. Nothing is asked: a link goes to
+  the address on file, which is the address your booking notices go to (Settings, "Send my booking notices to"), or,
+  when there is none, the main Google account you connected. It is sent like an owner alert: through Resend whenever
+  it is set up, else through the Gmail chosen under Integrations. The page answers the same whatever happens ("If
+  email is set up, a link is on its way to the address on file") and never shows the address. The link,
+  `https://jimicohen.com/meeting/admin/reset?t=...`, works once, for 30 minutes; asking again, saving a new password
+  any other way, or a setup code reset ends it. Only a keyed hash of its token is stored (on the `auth/admin`
+  record), and the token is never logged. Opening it shows "Choose a new password"; saving signs that browser in on
+  Home and every other browser out. Requests are limited to 8 per 10 minutes per visitor and 40 an hour from
+  everyone together (a browser that signed in before is not held back by the second).
+- When this site cannot send email (no Resend key and no Gmail, or email switched off under Settings), the page says
+  so and shows the setup code way below at once. With email, it is one tap away: "Can't get the email? Use a setup
+  code instead".
+- **The setup code way.** Choose a new setup code and deploy its hash. The stored dashboard data stays as it is.
   1. Make up a new code, at least 20 random characters, different from every code used before. Work out its hash:
      `printf '%s' 'the-new-code' | shasum -a 256` on a Mac, `printf '%s' 'the-new-code' | sha256sum` on Linux
      (the hash is the 64 characters before the dash).
   2. In Netlify, site `jimicohen-meeting`, Site configuration, Environment variables: set `MEETING_SETUP_CODE_HASH`
      to that hash (or `netlify env:set MEETING_SETUP_CODE_HASH <hash> --site 09d1ead9-b759-4787-98d9-56efba3a2c31`).
   3. Deploy again (see Deploying below). The new value only reaches the functions with a new deploy.
-  4. Open `https://jimicohen.com/meeting/admin`, choose **Forgot your password?**, enter the new code and a new
-     password. You are signed in, and every other browser is signed out.
+  4. Open `https://jimicohen.com/meeting/admin`, choose **Forgot your password?** (then "Can't get the email? Use a
+     setup code instead" when email is set up), enter the new code and a new password. You are signed in, and every other browser is signed out.
   The new code then works once. The dashboard remembers every code that has set a password, so none of them
   works again, also not on an older deploy. "This setup code was already used" means the new hash has not
   reached the functions yet: check the variable and deploy again.
@@ -132,7 +145,14 @@ All of this is done in the dashboard under **Integrations**, which has step-by-s
   The same release brings the Eco Champions brand, which older deploys do not know either, so do not roll back past
   it (see "Older deploys after this release" below). Take a copy of the `hosts` blob before deploying this change,
   for example with `netlify blobs:get meeting hosts`.
-- **Email**: a Resend API key with a verified sender, or "send from my Gmail".
+- **Email**: a Resend API key with a verified sender, or "send from my Gmail". It also carries the link of
+  "Forgot your password?".
+- **Your time zone** follows the device you open the dashboard on (a co-host's, the device they open their page on),
+  also after Google Calendar is connected. "Follow Google Calendar" and "Keep it fixed" stay as choices under
+  Availability (and on a co-host's page). Until 2026-11-29 the first Google connection moved a host to "Follow Google
+  Calendar"; the scheduled function moves every host still in that mode back to the device once (marker
+  `migrations/zone-follows-device-v1`). Their zone stays as it was until their next visit reports the device's zone.
+  People who book always see times in their own zone.
 - **Texts and reminder calls**: a paid Twilio account (a trial account only calls and texts numbers you verified, and
   plays a trial message first). Fill in the Trust Hub business profile, then buy one number that does both voice and
   SMS. Toll-free has the lower fixed cost: its verification for texting US numbers is free and takes about 3 to 5
@@ -172,8 +192,8 @@ All of this is done in the dashboard under **Integrations**, which has step-by-s
   unlisted "Eco Champions conversation" with Jimi and every co-host, 30 or 60 minutes. It only fills in what is
   missing, never edits the profile, the welcome text, the theme or a choice made since, and leaves a marker
   (`migrations/short-links-v1`) so it never runs again. Nothing a visitor or the dashboard does can start it. Locally,
-  `POST /meeting/api/dev/one-time-moves` runs it, with the assistant model move (the dev server only; production
-  answers 404). Home says "Your short
+  `POST /meeting/api/dev/one-time-moves` runs it, with the assistant model, open hours and time zone moves (the dev
+  server only; production answers 404). Home says "Your short
   links are being set up" until it has run; if that stays longer than a few minutes, read the scheduled function's log
   for "the short link setup".
 - **Link previews.** The title, description and picture of each link are part of its static page, so they change

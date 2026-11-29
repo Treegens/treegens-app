@@ -48,12 +48,13 @@ export default defineSuite('smoke', { mockCreds: true }, async (t) => {
       // The real code ran: token exchange, then the defaults for a first connection.
       const [host] = await s.kv('hosts');
       s.expect(host, 'owner host after connecting').toMatchObject({
+        // The zone keeps following the owner's device: connecting does not hand it to the calendar.
         timezone: 'Europe/London',
-        timezoneMode: 'google',
+        timezoneMode: 'device',
         google: { email: OWNER_GOOGLE, status: 'ok', busyCalendarIds: ['primary'], writeCalendarId: 'primary', gmailSend: false },
       });
       s.expect(await s.outbox({ kind: 'token' }), 'token exchanges').toMatchObject([{ service: 'google', status: 200, grant: 'authorization_code', account: OWNER_GOOGLE }]);
-      s.expect((await s.outbox({ kind: 'timezone' })).length, 'calendar time zone lookups').toBeGreaterThan(0);
+      s.expect(await s.outbox({ kind: 'timezone' }), 'calendar time zone lookups').toHaveLength(0);
       await s.screenshot(owner, 'google connected');
     });
 

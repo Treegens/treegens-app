@@ -320,13 +320,15 @@ describe('the OAuth routes with many accounts', () => {
     expect(host.email).toBe('');
   });
 
-  it('compat: the first account of a host still switches a device zone to Google and gives an owner without an address that one', async () => {
+  it('the first account of a host gives an owner without an address that one, and leaves a device zone following the device', async () => {
     const w = await world();
     await repo.updateHost(w.ctx, OWNER, (h) => ({ ...h, email: '' }));
-    fakeGoogle(w.ctx, { accounts: { [A]: { zone: 'Europe/Berlin' } } });
+    const before = (await repo.getHost(w.ctx, OWNER))!.timezone;
+    fakeGoogle(w.ctx, { accounts: { [A]: { zone: before === 'Europe/Berlin' ? 'Asia/Tokyo' : 'Europe/Berlin' } } });
     const back = await finish(w, await begin(w, {}), A);
     expect(back.searchParams.get('gresult')).toBe('first');
-    expect((await repo.getHost(w.ctx, OWNER))!).toMatchObject({ timezoneMode: 'google', timezone: 'Europe/Berlin', email: A });
+    expect(back.searchParams.get('zone')).toBeNull();
+    expect((await repo.getHost(w.ctx, OWNER))!).toMatchObject({ timezoneMode: 'device', timezone: before, email: A });
   });
 });
 

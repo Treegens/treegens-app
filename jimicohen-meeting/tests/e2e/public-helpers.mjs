@@ -112,6 +112,9 @@ export async function addCoHost(s, ownerPage, { name, email, zone, google = emai
   if (connect) {
     const { result } = await s.connectGoogle(ownerPage, google, zone, { start: { hostId: id } });
     s.expect(result.status, `${name} google connect (${result.reason ?? 'no reason'})`).toBe('connected');
+    // Connecting keeps a new co-host on their device's zone. These scenarios count on the calendar's zone,
+    // as if they had chosen "Follow Google Calendar" on their page.
+    await s.apiOk('PUT', `/admin/hosts/${id}`, { body: { timezoneMode: 'google' } });
   } else {
     await s.apiOk('PUT', `/admin/hosts/${id}`, { body: { timezoneMode: 'fixed', timezone: zone } });
   }

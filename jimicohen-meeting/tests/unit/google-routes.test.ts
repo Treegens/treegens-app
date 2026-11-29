@@ -301,8 +301,8 @@ describe('GET /google/callback', () => {
     const state = await begin(w.ctx, { cookie: w.cookie, returnTo: '/meeting/admin/integrations' });
     const google = fakeGoogle(w.ctx);
     const res = await callback(w.ctx, { state, code: 'auth-code-1', scope: 'ignored' });
-    // The page is told the zone changed with it: every hour the owner offers moved.
-    expect(locationOf(res).href).toBe(`${TEST_BASE_URL}/admin/integrations?google=connected&zone=America%2FNew_York&gresult=first&gaccount=${OWNER_ACCOUNT}`);
+    // The zone stays the device's, so the page has no new zone to announce.
+    expect(locationOf(res).href).toBe(`${TEST_BASE_URL}/admin/integrations?google=connected&gresult=first&gaccount=${OWNER_ACCOUNT}`);
 
     expect(google.tokenForms).toHaveLength(1);
     expect(Object.fromEntries(google.tokenForms[0])).toEqual({ code: 'auth-code-1', client_id: CLIENT_ID, client_secret: CLIENT_SECRET, redirect_uri: `${TEST_BASE_URL}/api/google/callback`, grant_type: 'authorization_code' });
@@ -310,10 +310,11 @@ describe('GET /google/callback', () => {
     const owner = (await repo.getHost(w.ctx, 'host_owner'))!;
     expect(owner.google).toMatchObject({ email: 'jimi@example.com', status: 'ok', busyCalendarIds: ['primary'], writeCalendarId: 'primary', gmailSend: false });
     expect(open(w.ctx, 'google-refresh', owner.google!.refreshTokenEnc)).toBe('refresh-token-very-secret');
-    // First connection of someone who followed their device: the calendar's zone takes over.
-    expect(owner.timezoneMode).toBe('google');
-    expect(owner.timezone).toBe('America/New_York');
-    expect(google.calls.filter((u) => u.endsWith('/settings/timezone'))).toHaveLength(1);
+    // The zone follows the device the owner uses, also after the first connection: the calendar's zone
+    // (America/New_York here) does not take over, and is not even read.
+    expect(owner.timezoneMode).toBe('device');
+    expect(owner.timezone).toBe('UTC');
+    expect(google.calls.filter((u) => u.endsWith('/settings/timezone'))).toHaveLength(0);
     // Nothing secret travels in the redirect, and the only cookie is the browser's connection mark, removed.
     expect(res.headers.get('location')).not.toContain('refresh');
     expect(res.headers.get('set-cookie')).toMatch(/^mtg_gstate=; Path=\/meeting\/api\/google; HttpOnly; Secure; SameSite=Lax; Max-Age=0/);
@@ -328,15 +329,16 @@ describe('GET /google/callback', () => {
     expect(`${to.origin}${to.pathname}`).toBe(`${TEST_BASE_URL}/host/host_alex`);
     expect(to.searchParams.get('t')).toBe(w.alexToken);
     expect(to.searchParams.get('google')).toBe('connected');
-    expect(to.searchParams.get('zone')).toBe('Europe/Berlin');
+    expect(to.searchParams.get('zone')).toBeNull();
     // The account goes by its id, never by its address.
-    expect([...to.searchParams.keys()].sort()).toEqual(['gaccount', 'google', 'gresult', 't', 'zone']);
+    expect([...to.searchParams.keys()].sort()).toEqual(['gaccount', 'google', 'gresult', 't']);
     expect(to.searchParams.get('gaccount')).toBe(accountIdFor('host_alex', 'sub-alex@gmail.example'));
 
     const alex = (await repo.getHost(w.ctx, 'host_alex'))!;
     expect(alex.google).toMatchObject({ email: 'alex@gmail.example', status: 'ok' });
-    expect(alex.timezoneMode).toBe('google');
-    expect(alex.timezone).toBe('Europe/Berlin');
+    // A co-host too keeps following their device: Berlin, the calendar's zone, does not take over.
+    expect(alex.timezoneMode).toBe('device');
+    expect(alex.timezone).toBe('UTC');
     // Only Alex was connected.
     expect((await repo.getHost(w.ctx, 'host_owner'))!.google ?? null).toBeNull();
     expect((await repo.getHost(w.ctx, 'host_sam'))!.google ?? null).toBeNull();
@@ -346,14 +348,13 @@ describe('GET /google/callback', () => {
     const w = await world();
     fakeGoogle(w.ctx);
     const admin = await begin(w.ctx, { cookie: w.cookie });
-    expect(locationOf(await callback(w.ctx, { state: admin, code: 'c1' })).href).toBe(`${TEST_BASE_URL}/admin/integrations?google=connected&zone=America%2FNew_York&gresult=first&gaccount=${OWNER_ACCOUNT}`);
+    expect(locationOf(await callback(w.ctx, { state: admin, code: 'c1' })).href).toBe(`${TEST_BASE_URL}/admin/integrations?google=connected&gresult=first&gaccount=${OWNER_ACCOUNT}`);
     const cohost = await begin(w.ctx, { host: 'host_alex', t: w.alexToken });
     fakeGoogle(w.ctx, { email: 'alex@gmail.example', zone: 'UTC' });
-    // Alex's zone was UTC already: following the calendar changed nothing, so nothing is said about it.
     expect(locationOf(await callback(w.ctx, { state: cohost, code: 'c2' })).href).toBe(
       `${TEST_BASE_URL}/host/host_alex?t=${w.alexToken}&google=connected&gresult=first&gaccount=${accountIdFor('host_alex', 'sub-alex@gmail.example')}`,
     );
-    expect((await repo.getHost(w.ctx, 'host_alex'))!.timezoneMode).toBe('google');
+    expect((await repo.getHost(w.ctx, 'host_alex'))!.timezoneMode).toBe('device');
   });
 
   it('leaves a chosen zone mode alone, and does not switch again on a reconnect', async () => {
@@ -483,8 +484,21 @@ describe('GET /google/callback', () => {
     expect(partial.searchParams.get('reason')).toMatch(/Calendar access was not granted/);
   });
 
+  it('a host who chose to follow Google Calendar gets its zone on a reconnect, and the page is told', async () => {
+    const w = await world();
+    await callback(w.ctx, { state: await begin(w.ctx, { cookie: w.cookie }), code: 'c1' });
+    // Chosen on the Availability page, after the first connection.
+    await repo.updateHost(w.ctx, 'host_owner', (h) => ({ ...h, timezoneMode: 'google', timezone: 'UTC' }));
+    fakeGoogle(w.ctx, { zone: 'Asia/Tokyo' });
+    const to = locationOf(await callback(w.ctx, { state: await begin(w.ctx, { cookie: w.cookie }), code: 'c2' }));
+    expect(to.searchParams.get('zone')).toBe('Asia/Tokyo');
+    expect((await repo.getHost(w.ctx, 'host_owner'))!).toMatchObject({ timezoneMode: 'google', timezone: 'Asia/Tokyo' });
+  });
+
   it('still says "connected" when reading the calendar zone fails afterwards', async () => {
     const w = await world();
+    // Only a host who chose to follow Google Calendar has its zone read on connecting.
+    await repo.updateHost(w.ctx, 'host_owner', (h) => ({ ...h, timezoneMode: 'google' }));
     const state = await begin(w.ctx, { cookie: w.cookie });
     w.ctx.fetch = (async (input: Parameters<typeof fetch>[0]) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
@@ -504,7 +518,7 @@ describe('GET /google/callback', () => {
     fakeGoogle(w.ctx);
     const state = await begin(w.ctx, { cookie: w.cookie, baseUrl: APP_HOST });
     const ok = locationOf(await callback(w.ctx, { state, code: 'c1' }, APP_HOST));
-    expect(ok.href).toBe(`${TEST_BASE_URL}/admin/integrations?google=connected&zone=America%2FNew_York&gresult=first&gaccount=${OWNER_ACCOUNT}`);
+    expect(ok.href).toBe(`${TEST_BASE_URL}/admin/integrations?google=connected&gresult=first&gaccount=${OWNER_ACCOUNT}`);
     const bad = locationOf(await callback(w.ctx, { state: 'garbage' }, APP_HOST));
     expect(bad.origin).toBe('https://jimicohen.com');
     const hostile = await handle(new Request('https://evil.example/meeting/api/google/callback?state=garbage', { headers: { host: 'evil.example' } }), w.ctx);
@@ -677,6 +691,8 @@ describe('another Google account', () => {
     const w = await world();
     fakeGoogle(w.ctx, { email: 'alex.wrong@gmail.example', zone: 'Europe/Berlin' });
     await callback(w.ctx, { state: await begin(w.ctx, { host: 'host_alex', t: w.alexToken }), code: 'c1' });
+    // Alex chose to follow Google Calendar on their page.
+    await repo.updateHost(w.ctx, 'host_alex', (h) => ({ ...h, timezoneMode: 'google', timezone: 'Europe/Berlin' }));
     expect((await repo.getHost(w.ctx, 'host_alex'))!).toMatchObject({ timezoneMode: 'google', timezone: 'Europe/Berlin', google: { email: 'alex.wrong@gmail.example' } });
     fakeGoogle(w.ctx, { email: 'alex.right@gmail.example', zone: 'Europe/Berlin' });
     const to = locationOf(await callback(w.ctx, { state: await begin(w.ctx, { host: 'host_alex', t: w.alexToken, switchAccount: true }), code: 'c2' }));

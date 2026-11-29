@@ -5,7 +5,7 @@
  */
 import { createHash } from 'node:crypto';
 import { defineSuite } from './lib.mjs';
-import { MONDAY, clearToasts, expectFieldProblem, expectToast, offeredTimes, openBookingPage, openPage, pngFile, saveAndWait, wallTime } from './admin-helpers.mjs';
+import { MONDAY, clearToasts, expectFieldProblem, expectToast, offeredTimes, openBookingPage, openPage, pngFile, saveAndWait, toasts, wallTime } from './admin-helpers.mjs';
 
 const OWNER_GOOGLE = 'jimi@example.com';
 const CO_HOST = { name: 'Alex Rivera', email: 'alex@example.com' };
@@ -124,20 +124,24 @@ export default defineSuite('admin-team', { mockCreds: true }, async (t) => {
       const result = await google.done();
       s.expect(result.status, `co-host connect result (${result.reason ?? 'no reason'})`).toBe('connected');
       await expectToast(alex, 'Your calendar is connected');
-      // Their hours now follow the calendar's zone (Nairobi), not the device's (New York): said, not done in silence.
-      s.expect(new URL(result.url).searchParams.get('zone'), 'zone reported by the return from Google').toBe('Africa/Nairobi');
-      await expectToast(alex, 'Your time zone is now');
-      const zoneCard = alex.getByRole('region', { name: 'Your time zone' });
-      await zoneCard.getByText(/^This device is in .*New York.*Your hours follow Google Calendar: .*Nairobi/).waitFor();
-      await zoneCard.getByRole('button', { name: 'Follow this device instead' }).waitFor();
+      // Their zone keeps following their device (New York), whatever zone the calendar has (Nairobi).
+      s.expect(new URL(result.url).searchParams.get('zone'), 'zone reported by the return from Google').toBeNull();
       await alex.getByRole('heading', { name: 'You are all set, Alex.', level: 1 }).waitFor();
       const calendar = alex.getByRole('region', { name: 'Your calendar' });
       await calendar.getByText(`Connected as ${CO_HOST.email}`).waitFor();
       s.expect(await alexHost(), 'co-host after connecting').toMatchObject({
-        timezone: 'Africa/Nairobi',
-        timezoneMode: 'google',
+        timezone: 'America/New_York',
+        timezoneMode: 'device',
         google: { email: CO_HOST.email, status: 'ok', busyCalendarIds: ['primary'], writeCalendarId: 'primary' },
       });
+      s.expect(await toasts(alex).filter({ hasText: 'Your time zone is now' }).count(), 'no toast about a new zone').toBe(0);
+      // Following Google Calendar is still there as a choice: it takes the calendar's zone.
+      const zoneCard = alex.getByRole('region', { name: 'Your time zone' });
+      await zoneCard.getByRole('radio', { name: /^Follow Google Calendar/ }).click();
+      await expectToast(alex, 'Following Google Calendar: East Africa Time (Nairobi)');
+      s.expect(await alexHost(), 'co-host after choosing Google').toMatchObject({ timezone: 'Africa/Nairobi', timezoneMode: 'google' });
+      await zoneCard.getByText(/^This device is in .*New York.*Your hours follow Google Calendar: .*Nairobi/).waitFor();
+      await zoneCard.getByRole('button', { name: 'Follow this device instead' }).waitFor();
       // The owner's connection is untouched: two people, two accounts.
       s.expect((await s.kv('hosts'))[0].google.email, "the owner's Google account").toBe(OWNER_GOOGLE);
       // Back on their page, at their address, without the leftovers of the round trip.

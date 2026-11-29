@@ -3,11 +3,26 @@ import { ALL_DAY_HOURS, DEFAULT_ASSISTANT, WEEKDAY_HOURS, defaultOwnerHost, defa
 import type { EventType, Host, SiteSettings, WeeklyHours } from '../../shared/types';
 import type { KV } from '../../server/lib/ctx';
 import * as repo from '../../server/lib/repo';
-import { MODEL_MOVE_MARKER, MOVE_MARKER, OLD_DEFAULT_MODEL, POD_DESCRIPTION, planShortLinks, runAssistantModelMove, runOpenHoursMove, runOwnerAllDayMove, runShortLinkMove } from '../../server/lib/seed';
+import {
+  MODEL_MOVE_MARKER,
+  MOVE_MARKER,
+  OLD_DEFAULT_MODEL,
+  POD_DESCRIPTION,
+  ZONE_MOVE_MARKER,
+  planShortLinks,
+  runAssistantModelMove,
+  runOpenHoursMove,
+  runOwnerAllDayMove,
+  runShortLinkMove,
+  runZoneFollowsDeviceMove,
+} from '../../server/lib/seed';
+import { handle } from '../../server/api';
+import { sessionSetCookie } from '../../server/lib/auth';
+import { sha256Hex } from '../../server/lib/crypto';
 import { runScheduled } from '../../server/cron';
 import { envFromProcess } from '../../server/lib/runtime';
 import { memoryKV } from '../../server/lib/store';
-import { makeTestCtx, TEST_NOW } from '../helpers/ctx';
+import { apiRequest, cookiePair, makeTestCtx, TEST_NOW } from '../helpers/ctx';
 
 const ECO = 'brand_eco_champions';
 const LIVE_WELCOME = 'Host of the Eco Champions podcast and Founder of Treegens. Pick a meeting type below and choose a time that works.';
@@ -379,5 +394,81 @@ describe('runOwnerAllDayMove (the owner asked for every free spot, once)', () =>
     await repo.updateHost(ctx, owner.id, (h) => ({ ...h, schedules: [{ ...h.schedules[0], weekly: mornings }] }));
     expect(await runOwnerAllDayMove(ctx, { readMarker: true })).toBe('already_done');
     expect((await repo.listHosts(ctx)).find((h) => h.id === owner.id)!.schedules[0].weekly).toEqual(mornings);
+  });
+});
+
+describe('runZoneFollowsDeviceMove (every zone follows the device again, once)', () => {
+  const IAN_TOKEN = 'ian-private-link-token-0123456789';
+
+  async function hostsInEveryMode() {
+    const ctx = makeTestCtx({ kv: memoryKV() });
+    const [owner] = await repo.listHosts(ctx);
+    // The live owner: moved to "Follow Google Calendar" by the first connection, and stuck in Istanbul since.
+    await repo.updateHost(ctx, owner.id, (h) => ({ ...h, timezoneMode: 'google', timezone: 'Europe/Istanbul' }));
+    await repo.saveHost(ctx, { ...structuredClone(owner), id: 'host_ian', role: 'member', name: 'Ian Poirier', email: 'ian@example.com', timezoneMode: 'google', timezone: 'Europe/Paris', inviteTokenHash: sha256Hex(IAN_TOKEN) });
+    await repo.saveHost(ctx, { ...structuredClone(owner), id: 'host_sam', role: 'member', name: 'Sam Okafor', email: 'sam@example.com', timezoneMode: 'fixed', timezone: 'Asia/Dubai' });
+    await repo.saveHost(ctx, { ...structuredClone(owner), id: 'host_ada', role: 'member', name: 'Ada Lovelace', email: 'ada@example.com', timezoneMode: 'device', timezone: 'Europe/London' });
+    return { ctx, ownerId: owner.id };
+  }
+
+  const zones = async (ctx: ReturnType<typeof makeTestCtx>) =>
+    Object.fromEntries((await repo.listHosts(ctx)).map((h) => [h.id, [h.timezoneMode, h.timezone]]));
+
+  it('moves every host who followed Google Calendar to the device, keeps their zone, and leaves fixed and device alone', async () => {
+    const { ctx, ownerId } = await hostsInEveryMode();
+    expect(await runZoneFollowsDeviceMove(ctx)).toEqual({ moved: 2, hosts: 4 });
+    expect(await zones(ctx)).toEqual({
+      [ownerId]: ['device', 'Europe/Istanbul'],
+      host_ian: ['device', 'Europe/Paris'],
+      host_sam: ['fixed', 'Asia/Dubai'],
+      host_ada: ['device', 'Europe/London'],
+    });
+    expect(await ctx.kv.getJSON(ZONE_MOVE_MARKER)).toMatchObject({ moved: 2, hosts: 4 });
+    // Counts only: no names, addresses or zones in the log.
+    const logged = ctx.logs.filter((l) => l.msg.startsWith('time zones:'));
+    expect(logged).toEqual([{ level: 'info', msg: 'time zones: one-time move done', data: { moved: 2, hosts: 4 } }]);
+    expect(JSON.stringify(ctx.logs)).not.toMatch(/Istanbul|Paris|ian@example|Ian/);
+  });
+
+  it('runs once: "Follow Google Calendar" chosen again afterwards stays', async () => {
+    const { ctx, ownerId } = await hostsInEveryMode();
+    await runZoneFollowsDeviceMove(ctx);
+    await repo.updateHost(ctx, ownerId, (h) => ({ ...h, timezoneMode: 'google' }));
+    expect(await runZoneFollowsDeviceMove(ctx)).toBe('already_done');
+    // A new process (another deploy) reads the marker.
+    expect(await runZoneFollowsDeviceMove(makeTestCtx({ kv: ctx.kv }), { readMarker: true })).toBe('already_done');
+    expect((await repo.getHost(ctx, ownerId))!.timezoneMode).toBe('google');
+  });
+
+  it('runs from the scheduled run of the deploy and the dev route, never from an ordinary run', async () => {
+    const { ctx, ownerId } = await hostsInEveryMode();
+    await runScheduled(ctx);
+    expect((await repo.getHost(ctx, ownerId))!.timezoneMode).toBe('google');
+    const summary = await runScheduled(makeTestCtx({ kv: ctx.kv }), { oneTimeMoves: true, stepWaitMs: 50 });
+    expect(summary.zoneFollowsDevice).toEqual({ moved: 2, hosts: 4 });
+    expect((await runScheduled(makeTestCtx({ kv: ctx.kv }), { oneTimeMoves: true, stepWaitMs: 50 })).zoneFollowsDevice).toBe('already_done');
+
+    const dev = (await hostsInEveryMode()).ctx;
+    dev.env.mockProviders = true;
+    const res = await handle(apiRequest('POST', '/dev/one-time-moves', { body: {} }), dev);
+    expect(res.status).toBe(200);
+    expect((await res.json()).zoneFollowsDevice).toEqual({ moved: 2, hosts: 4 });
+  });
+
+  it('after the move, the next dashboard load and the next co-host page load bring the zone of the device', async () => {
+    const { ctx, ownerId } = await hostsInEveryMode();
+    await runZoneFollowsDeviceMove(ctx);
+    await ctx.kv.setJSON('auth/admin', { passwordHash: 'not-used-here', passwordVersion: 1, setupUsedAt: TEST_NOW });
+    const cookie = cookiePair(sessionSetCookie(ctx, 1));
+    // What the dashboard shell sends on every load (src/lib/api.ts reportDeviceZone).
+    const owner = await handle(apiRequest('PUT', `/admin/hosts/${ownerId}`, { body: { deviceTimezone: 'Africa/Nairobi' }, cookie }), ctx);
+    expect(owner.status).toBe(200);
+    expect(await owner.json()).toMatchObject({ host: { timezone: 'Africa/Nairobi', timezoneMode: 'device' }, timezoneChanged: true });
+    // What the co-host page sends on every load (reportDeviceZoneSelf).
+    const ian = await handle(apiRequest('PUT', `/host/host_ian?t=${IAN_TOKEN}`, { body: { deviceTimezone: 'America/Chicago' } }), ctx);
+    expect(ian.status).toBe(200);
+    expect(await ian.json()).toMatchObject({ timezone: 'America/Chicago', timezoneChanged: true });
+    // A fixed zone stays fixed whatever device reports.
+    expect(await zones(ctx)).toMatchObject({ [ownerId]: ['device', 'Africa/Nairobi'], host_ian: ['device', 'America/Chicago'], host_sam: ['fixed', 'Asia/Dubai'] });
   });
 });

@@ -182,7 +182,6 @@ function applyUrlSwitches(): void {
         gmailSend: params.get('mock_google_gmail') === '1' || !!host.google?.gmailSend,
       };
       host.calendarHealth = { ok: true, at: new Date().toISOString() };
-      if (host.timezoneMode === 'device') host.timezoneMode = 'google';
       if (host.id === state.site.ownerHostId) {
         state.integrations.google.ownerConnected = true;
         state.integrations.google.ownerEmail = host.google.email;
@@ -971,6 +970,18 @@ on('POST', '/auth/password', ({ body }) => {
   requireAdmin();
   if (body.current === 'wrong') fail(422, 'invalid', 'Your current password is not right.', { current: 'That is not your current password.' });
   if (String(body.next ?? '').length < 10) fail(422, 'invalid', 'Use at least 10 characters.', { next: 'Use at least 10 characters.' });
+  return { ok: true };
+});
+
+// "Forgot your password?" by email. In this mock any link that is not "expired" works.
+on('GET', '/auth/forgot', () => ({ byEmail: true }));
+on('POST', '/auth/forgot', () => ({ ok: true, message: 'If email is set up, a link is on its way to the address on file.' }));
+on('POST', '/auth/reset/check', ({ body }) => ({ valid: typeof body.token === 'string' && body.token !== 'expired' }));
+on('POST', '/auth/reset', ({ body }) => {
+  if (typeof body.token !== 'string' || body.token === 'expired') fail(410, 'link_ended', 'This link has ended or was already used. Ask for a new one on the sign-in page.');
+  if (String(body.password ?? '').length < 10) fail(422, 'invalid', 'Please check the highlighted fields.', { password: 'Use at least 10 characters.' });
+  state.auth = { setupRequired: false, authenticated: true };
+  save();
   return { ok: true };
 });
 

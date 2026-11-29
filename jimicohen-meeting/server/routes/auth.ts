@@ -8,6 +8,12 @@
  *   POST /auth/login     { password }
  *   POST /auth/logout
  *   POST /auth/password  { current, next }                    signed in; keeps this session, ends all others
+ *   GET  /auth/forgot    { byEmail }                          whether "Forgot your password?" can email a link
+ *   POST /auth/forgot    {}                                   emails a reset link to the owner's address on file.
+ *                        Always the same answer, sent before the email, so nothing can be learned from it.
+ *   POST /auth/reset/check { token }  → { valid }             the page the link opens, before it asks for a password
+ *   POST /auth/reset     { token, password }                  saves the new password, signs every other session out,
+ *                        and signs this browser in. The token is in the body, never in an API address.
  *
  * Every POST passes the same-origin check (assertSameOrigin, directly or through requireAdmin).
  * Guessing is slowed down per visitor, and failed sign-ins also by a ceiling for everyone together
@@ -20,6 +26,7 @@ import {
   changeAdminPassword,
   createAdminAuth,
   deviceSetCookie,
+  emailResetMatches,
   getAdminAuth,
   isAdmin,
   isKnownDevice,
@@ -29,6 +36,7 @@ import {
   rateLimitRefund,
   requireAdmin,
   resetAdminPassword,
+  resetAdminPasswordByEmail,
   sessionClearCookie,
   sessionSetCookie,
 } from '../lib/auth';
@@ -36,6 +44,7 @@ import { MAX_PASSWORD_LENGTH, safeEqual, sha256Hex, verifyPassword } from '../li
 import type { Ctx } from '../lib/ctx';
 import { HttpError, json, readJson, route, type Route } from '../lib/http';
 import { getSite, updateHost } from '../lib/repo';
+import { emailResetPossible, sendResetLink } from '../lib/resetEmail';
 import { isEmail, isZone } from '../lib/validate';
 
 export const MIN_PASSWORD_LENGTH = 10;
@@ -52,11 +61,15 @@ const PASSWORD_ATTEMPTS_OVERALL = 40;
 const OVERALL_WINDOW_SEC = 60 * 60;
 
 /** The allowance per visitor (an IPv6 visitor counts by its /64, see runtime.ts). Every attempt counts. */
-async function limitVisitor(ctx: Ctx, bucket: 'login' | 'setup' | 'password'): Promise<void> {
+async function limitVisitor(ctx: Ctx, bucket: 'login' | 'setup' | 'password' | 'forgot' | 'reset'): Promise<void> {
   await rateLimit(ctx, `${bucket}-ip`, ctx.ip ?? 'unknown', ATTEMPTS_PER_VISITOR, VISITOR_WINDOW_SEC);
 }
 
 const ALREADY_SET_UP = 'This dashboard is already set up. Please sign in with your password.';
+
+/** The one answer to "Forgot your password?", whatever happens next: email or none, an address or none. */
+export const FORGOT_ANSWER = { ok: true, message: 'If email is set up, a link is on its way to the address on file.' } as const;
+const LINK_ENDED = 'This link has ended or was already used. Ask for a new one on the sign-in page.';
 
 function signedIn(ctx: Ctx, passwordVersion: number): Response {
   const res = json({ ok: true }, 200, { 'Set-Cookie': sessionSetCookie(ctx, passwordVersion) });
@@ -173,6 +186,46 @@ export const routes: Route[] = [
   route('POST', '/auth/logout', async ({ ctx, req }) => {
     assertSameOrigin(ctx, req);
     return json({ ok: true }, 200, { 'Set-Cookie': sessionClearCookie(ctx) });
+  }),
+
+  route('GET', '/auth/forgot', async ({ ctx }) => {
+    // Only whether a link can be emailed, never where to: the sign-in page offers the setup code otherwise.
+    return json({ byEmail: await emailResetPossible(ctx) });
+  }),
+
+  route('POST', '/auth/forgot', async ({ ctx, req }) => {
+    assertSameOrigin(ctx, req);
+    await limitVisitor(ctx, 'forgot');
+    // Every request emails the owner, so requests from everyone together are capped too. A browser that
+    // signed in before is not held back by that cap (as with sign-in), so strangers cannot use it to stop the owner.
+    const admin = await getAdminAuth(ctx);
+    if (!isKnownDevice(ctx, req, admin)) await rateLimit(ctx, 'forgot-all', 'everyone', PASSWORD_ATTEMPTS_OVERALL, OVERALL_WINDOW_SEC);
+    // The link is made and sent after the answer, so neither its content nor its timing says whether email
+    // is set up or where it goes. sendResetLink never throws.
+    ctx.waitUntil(sendResetLink(ctx));
+    return json(FORGOT_ANSWER);
+  }),
+
+  route('POST', '/auth/reset/check', async ({ ctx, req }) => {
+    assertSameOrigin(ctx, req);
+    await limitVisitor(ctx, 'reset');
+    const body = await readJson<{ token?: unknown }>(req);
+    return json({ valid: emailResetMatches(ctx, await getAdminAuth(ctx), body.token) });
+  }),
+
+  route('POST', '/auth/reset', async ({ ctx, req }) => {
+    assertSameOrigin(ctx, req);
+    await limitVisitor(ctx, 'reset');
+    const body = await readJson<{ token?: unknown; password?: unknown }>(req);
+    const token = typeof body.token === 'string' ? body.token : '';
+    // The link first: a visitor without one learns nothing else. A password that needs fixing keeps the link usable.
+    if (!emailResetMatches(ctx, await getAdminAuth(ctx), token)) throw new HttpError(410, 'link_ended', LINK_ENDED);
+    const problem = passwordProblem(body.password);
+    if (problem) throw new HttpError(422, 'invalid', 'Please check the highlighted fields.', { password: problem });
+    const reset = await resetAdminPasswordByEmail(ctx, token, body.password as string);
+    if (reset === null || reset === 'invalid') throw new HttpError(410, 'link_ended', LINK_ENDED);
+    ctx.log('warn', 'auth: an emailed link replaced the dashboard password; every other session is signed out');
+    return signedIn(ctx, reset.passwordVersion);
   }),
 
   route('POST', '/auth/password', async ({ ctx, req }) => {

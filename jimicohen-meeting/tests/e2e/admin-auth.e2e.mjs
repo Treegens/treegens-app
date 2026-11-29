@@ -1,7 +1,8 @@
 /**
  * The dashboard's front door and the owner's automatic time zone, in a real browser against
- * the real backend: first-run setup, sign out, sign in, change password, and the three ways
- * the owner's zone is kept (this device, Google Calendar, fixed).
+ * the real backend: first-run setup, sign out, sign in, change password, a forgotten password
+ * (a link by email, or a new setup code), and the three ways the owner's zone is kept (this
+ * device, which connecting Google Calendar does not change; Google Calendar; fixed).
  */
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -233,7 +234,152 @@ export default defineSuite('admin-auth', { mockCreds: true }, async (t) => {
     });
   });
 
-  await t.scenario('the owner time zone follows the device, then Google Calendar, then stays fixed', { reset: true }, async (s) => {
+  await t.scenario('forgot your password: a link by email, opened on this browser, signs the other devices out', { reset: true }, async (s) => {
+    await s.setClock(MONDAY);
+    // The old password (401) and the ended session of the other browser (401) are part of this story.
+    s.allowConsoleErrors(/status of 401/);
+    await s.setupAdmin({ timezone: 'Europe/London' });
+    // The address the owner's booking notices go to (Settings), which is where the link goes.
+    await s.apiOk('PUT', '/admin/hosts/host_owner', { body: { email: 'jimi@jimicohen.com' } });
+    const setUpVersion = (await s.kv('auth/admin')).passwordVersion;
+    const other = await s.newPage({ signedIn: true, timezoneId: 'Europe/London' });
+    await other.goto(s.url('/admin/bookings'));
+    await other.getByRole('heading', { name: 'Bookings', level: 1 }).waitFor();
+    const page = await s.newPage({ ip: '10.250.2.1', timezoneId: 'Europe/London' });
+    await s.clearOutbox();
+    const resetEmails = () => s.outbox({ kind: 'email', to: 'jimi@jimicohen.com', subject: 'Your link to choose a new password' });
+    const linkIn = (email) => email.links.find((l) => l.includes('/admin/reset?t='));
+
+    await s.step('"Forgot your password?" asks for nothing and sends a link to the address on file', async () => {
+      await page.goto(s.url('/admin'));
+      await page.getByRole('heading', { name: 'Sign in', level: 1 }).waitFor();
+      await page.getByRole('button', { name: 'Forgot your password?' }).click();
+      await page.getByRole('heading', { name: 'Check your email', level: 1 }).waitFor();
+      await page.getByText('If email is set up, a link is on its way to the address on file.').waitFor();
+      await page.getByRole('note').filter({ hasText: 'It goes to the address your booking notices go to. It works once, for 30 minutes' }).waitFor();
+      s.expect(await page.getByRole('textbox').count(), 'nothing to fill in').toBe(0);
+      s.expect(await page.locator('body').innerText(), 'the page').not.toContain('jimicohen.com');
+      await s.settle();
+      const sent = await resetEmails();
+      s.expect(sent, 'emails with a link').toHaveLength(1);
+      s.expect(linkIn(sent[0]), 'the link').toMatch(new RegExp(`^${s.url('/admin/reset').replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}\\?t=[A-Za-z0-9_-]{43,}$`));
+      s.expect(sent[0].text, 'the email').toContain('The link works once, for the next 30 minutes.');
+      await s.screenshot(page, 'forgot password, email sent');
+      await s.screenshotEmail(sent[0], 'the reset email');
+    });
+
+    await s.step('the setup code is still there for when the email does not come', async () => {
+      await page.getByRole('button', { name: "Can't get the email? Use a setup code instead" }).click();
+      await page.getByRole('heading', { name: 'Choose a new password', level: 1 }).waitFor();
+      await page.getByRole('note').filter({ hasText: 'First, give this site a new setup code' }).getByText('MEETING_SETUP_CODE_HASH').waitFor();
+      await page.getByLabel('New setup code').waitFor();
+      await page.getByRole('button', { name: 'Back to sign in' }).click();
+      await page.getByRole('heading', { name: 'Sign in', level: 1 }).waitFor();
+    });
+
+    let first;
+    let second;
+    await s.step('asking again sends a new link, and the first one stops working', async () => {
+      await page.getByRole('button', { name: 'Forgot your password?' }).click();
+      await page.getByText('If email is set up, a link is on its way to the address on file.').waitFor();
+      await s.settle();
+      const sent = await resetEmails();
+      s.expect(sent, 'emails with a link').toHaveLength(2);
+      [first, second] = sent.map(linkIn);
+      s.expect(first, 'the two links').not.toBe(second);
+      const old = await s.newPage({ ip: '10.250.2.2' });
+      await old.goto(first);
+      await old.getByRole('heading', { name: 'This link has ended', level: 1 }).waitFor();
+      await old.getByText('It was already used, a newer link replaced it, or its 30 minutes are over.').waitFor();
+      await s.screenshot(old, 'reset link ended');
+      await old.getByRole('button', { name: 'Go to sign in' }).click();
+      await old.getByRole('heading', { name: 'Sign in', level: 1 }).waitFor();
+      s.expect(new URL(old.url()).pathname, 'address after leaving').toBe('/meeting/admin');
+    });
+
+    await s.step('the newest link opens "Choose a new password", and saving signs in on the dashboard', async () => {
+      await page.goto(second);
+      await page.getByRole('heading', { name: 'Choose a new password', level: 1 }).waitFor();
+      s.expect(await page.getByLabel('New setup code').count(), 'no setup code asked for').toBe(0);
+      await s.screenshot(page, 'reset page');
+      await page.getByLabel('New password').fill('too short');
+      await page.getByLabel('Repeat password').fill('too short');
+      await page.getByRole('button', { name: 'Save my new password' }).click();
+      await expectFieldProblem(s, page.getByLabel('New password'), 'Use at least 10 characters.', 'problem on the password field');
+      await page.getByLabel('New password').fill(NEW_PASSWORD);
+      await page.getByLabel('Repeat password').fill(`${NEW_PASSWORD}!`);
+      await page.getByRole('button', { name: 'Save my new password' }).click();
+      await expectFieldProblem(s, page.getByLabel('Repeat password'), 'The two passwords do not match.', 'problem on the repeat field');
+      await page.getByLabel('Repeat password').fill(NEW_PASSWORD);
+      await page.getByRole('button', { name: 'Save my new password' }).click();
+      await page.getByRole('heading', { name: /^Good (morning|afternoon|evening), Jimi$/, level: 1 }).waitFor();
+      s.expect(new URL(page.url()).pathname + new URL(page.url()).search, 'address after saving').toBe('/meeting/admin');
+      const record = await s.kv('auth/admin');
+      s.expect(record.passwordVersion, 'password version').toBe(setUpVersion + 1);
+      s.expect(record.emailReset ?? null, 'the link is used up').toBeNull();
+      // A reload keeps this browser signed in.
+      await page.reload();
+      await page.getByRole('heading', { name: /^Good (morning|afternoon|evening), Jimi$/, level: 1 }).waitFor();
+    });
+
+    await s.step('the other browser is signed out, only the new password works, and the link works once', async () => {
+      await other.getByRole('tab', { name: /Past/ }).click();
+      await other.getByRole('heading', { name: 'Sign in', level: 1 }).waitFor();
+      s.expect((await s.visitor().request('POST', '/auth/login', { body: { password: DEFAULT_PASSWORD } })).status, 'old password').toBe(401);
+      s.expect((await s.visitor().request('POST', '/auth/login', { body: { password: NEW_PASSWORD } })).status, 'new password').toBe(200);
+      const again = await s.newPage({ ip: '10.250.2.3' });
+      await again.goto(second);
+      await again.getByRole('heading', { name: 'This link has ended', level: 1 }).waitFor();
+    });
+
+    await s.step('the same at 390 px', async () => {
+      const phone = await s.newPage({ ip: '10.250.2.4', viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+      await phone.goto(s.url('/admin'));
+      await phone.getByRole('button', { name: 'Forgot your password?' }).click();
+      await phone.getByText('If email is set up, a link is on its way to the address on file.').waitFor();
+      s.expect(await phone.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'no sideways scrolling').toBe(true);
+      await s.screenshot(phone, 'forgot password at 390');
+      await s.settle();
+      await phone.goto(linkIn((await resetEmails()).at(-1)));
+      await phone.getByRole('heading', { name: 'Choose a new password', level: 1 }).waitFor();
+      s.expect(await phone.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'no sideways scrolling').toBe(true);
+      await s.screenshot(phone, 'reset page at 390');
+    });
+  });
+
+  await t.scenario('forgot your password without email: the page says so and offers the setup code', { reset: true }, async (s) => {
+    await s.setClock(MONDAY);
+    await s.setupAdmin();
+    await s.apiOk('PUT', '/admin/hosts/host_owner', { body: { email: 'jimi@jimicohen.com' } });
+    // Email switched off: nothing can carry a link.
+    await s.apiOk('PUT', '/admin/site', { body: { email: { provider: 'none' } } });
+    await s.clearOutbox();
+    const page = await s.newPage({ ip: '10.250.3.1' });
+
+    await s.step('the page says plainly that no link can be sent, and shows the setup code way', async () => {
+      await page.goto(s.url('/admin'));
+      await page.getByRole('button', { name: 'Forgot your password?' }).click();
+      await page.getByRole('heading', { name: 'Choose a new password', level: 1 }).waitFor();
+      await page.getByRole('note').filter({ hasText: 'Email is not set up here' }).getByText('So we cannot send you a link. Use a setup code instead, as below.').waitFor();
+      await page.getByRole('note').filter({ hasText: 'First, give this site a new setup code' }).getByText('MEETING_SETUP_CODE_HASH').waitFor();
+      await page.getByLabel('New setup code').waitFor();
+      await s.screenshot(page, 'forgot password without email');
+      await s.settle();
+      s.expect(await s.outbox({ kind: 'email' }), 'emails').toHaveLength(0);
+      s.expect((await s.kv('auth/admin')).emailReset ?? null, 'no link made').toBeNull();
+      await page.getByRole('button', { name: 'Back to sign in' }).click();
+      await page.getByRole('heading', { name: 'Sign in', level: 1 }).waitFor();
+    });
+
+    await s.step('asked for directly, the answer is the same as with email', async () => {
+      const answer = await s.visitor().request('POST', '/auth/forgot', { body: {} });
+      s.expect([answer.status, answer.data], 'the answer').toEqual([200, { ok: true, message: 'If email is set up, a link is on its way to the address on file.' }]);
+      await s.settle();
+      s.expect(await s.outbox({ kind: 'email' }), 'emails').toHaveLength(0);
+    });
+  });
+
+  await t.scenario('the owner time zone follows the device, also once Google is connected, then Google Calendar when chosen, then stays fixed', { reset: true }, async (s) => {
     await s.setClock(MONDAY);
     await s.setupAdmin({ timezone: 'UTC' });
     /** What a visitor is offered on Tuesday, as wall times in a zone. */
@@ -296,19 +442,30 @@ export default defineSuite('admin-auth', { mockCreds: true }, async (t) => {
       s.expect((await tuesdayIn('UTC'))[0], 'the same first time in UTC').toBe('14:00');
     });
 
-    await s.step('connecting Google Calendar switches to its zone (Nairobi)', async () => {
+    await s.step('connecting Google Calendar (in Nairobi) keeps following this device: New York stays', async () => {
+      await clearToasts(newYork);
       await openPage(newYork, 'Integrations');
       const google = await s.connectGoogle(newYork, OWNER_GOOGLE, 'Africa/Nairobi');
       await newYork.getByRole('button', { name: 'Connect Google Calendar' }).click();
       const result = await google.done();
       s.expect(result.status, `google connect result (${result.reason ?? 'no reason'})`).toBe('connected');
       await newYork.getByText(`Connected as ${OWNER_GOOGLE}`).waitFor();
-      s.expect(await ownerZone(), 'owner zone').toEqual({ timezone: 'Africa/Nairobi', timezoneMode: 'google' });
-      // Every hour offered just moved by eight hours: the page says so, it does not happen in silence.
-      s.expect(new URL(result.url).searchParams.get('zone'), 'zone reported by the return from Google').toBe('Africa/Nairobi');
-      await expectToast(newYork, 'Your time zone is now East Africa Time (Nairobi)');
+      await newYork.waitForLoadState('networkidle');
+      s.expect(await ownerZone(), 'owner zone').toEqual({ timezone: 'America/New_York', timezoneMode: 'device' });
+      s.expect(new URL(result.url).searchParams.get('zone'), 'zone reported by the return from Google').toBeNull();
+      s.expect(await toasts(newYork).filter({ hasText: 'Your time zone is now' }).count(), 'no toast about a new zone').toBe(0);
       await openPage(newYork, 'Availability');
       const zone = newYork.getByRole('region', { name: 'Your time zone' });
+      await zone.getByText('Eastern Time (New York)').first().waitFor();
+      await zone.getByRole('radio', { name: 'Follow this device' }).and(newYork.locator(':checked')).waitFor();
+      s.expect((await tuesdayIn('America/New_York'))[0], 'first time on Tuesday (New York)').toBe('09:00');
+    });
+
+    await s.step('choosing "Follow Google Calendar" takes its zone (Nairobi)', async () => {
+      const zone = newYork.getByRole('region', { name: 'Your time zone' });
+      await zone.getByRole('radio', { name: 'Follow Google Calendar' }).click();
+      await expectToast(newYork, 'Following Google Calendar: East Africa Time (Nairobi)');
+      s.expect(await ownerZone(), 'owner zone').toEqual({ timezone: 'Africa/Nairobi', timezoneMode: 'google' });
       await zone.getByText('East Africa Time (Nairobi)').first().waitFor();
       await zone.getByRole('radio', { name: 'Follow Google Calendar' }).and(newYork.locator(':checked')).waitFor();
       // And while this device is elsewhere, Availability keeps saying it, with a way back to the device.

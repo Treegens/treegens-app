@@ -280,6 +280,29 @@ export async function changePassword(current: string, next: string): Promise<voi
   await request('POST', '/auth/password', { body: { current, next } });
 }
 
+/** GET /auth/forgot: whether "Forgot your password?" can email a link (else the setup code is the way). */
+export async function getForgotOptions(): Promise<{ byEmail: boolean }> {
+  const answer = await request<{ byEmail?: unknown }>('GET', '/auth/forgot');
+  return { byEmail: answer?.byEmail === true };
+}
+
+/** POST /auth/forgot: emails a reset link to the owner's address on file. The answer is the same whatever happens. */
+export async function requestResetLink(): Promise<{ message: string }> {
+  const answer = await request<{ message?: unknown }>('POST', '/auth/forgot', { body: {} });
+  return { message: typeof answer?.message === 'string' ? answer.message : 'If email is set up, a link is on its way to the address on file.' };
+}
+
+/** POST /auth/reset/check: whether the link the page was opened with still works. */
+export async function checkResetLink(token: string): Promise<boolean> {
+  const answer = await request<{ valid?: unknown }>('POST', '/auth/reset/check', { body: { token } });
+  return answer?.valid === true;
+}
+
+/** POST /auth/reset: a new password from an emailed link. Signs this browser in and every other one out. 410 when the link has ended. */
+export async function resetWithLink(token: string, password: string): Promise<void> {
+  await request('POST', '/auth/reset', { body: { token, password } });
+}
+
 // ═════════════════════════════ admin ═════════════════════════════
 
 /** GET /admin/bootstrap: everything the dashboard needs on load. */
