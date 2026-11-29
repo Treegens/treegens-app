@@ -544,7 +544,9 @@ test('screens: "Sign on paper instead" only with the account\'s text and only fo
   assert.match(page, /otherActions\(me, \{ stage, deadline: !!env\.expires_at, paper: !!data\.own_terms \}\)/);
   assert.match(page, /paper: \{ key: 'paper', label: 'Sign on paper instead', icon: 'pen', onClick: go\('paper'\) \}/);
   assert.match(page, /own: data\.own_terms\?\.id/);
-  assert.match(page, /!me\.consented \|\| \(data\.own_terms\?\.each_visit && !agreedHere\) \? 'consent'/);
+  // An account's own terms always keep the consent screen (noticeOnly is false with own_terms), and ask each visit.
+  assert.match(page, /\(!me\.consented && !noticeOnly\) \|\| \(data\.own_terms\?\.each_visit && !agreedHere\) \? 'consent'/);
+  assert.match(page, /&& !data\.own_terms &&/);
   assert.match(page, /e\?\.code === 'terms'/);
   // Under our own words, not in place of them. Since wording 2026-11-23 ours are one sentence next to the tick and the
   // link "How electronic signing works" (consent lane, 23 November 2026): the account's text sits under our own block, above the box.

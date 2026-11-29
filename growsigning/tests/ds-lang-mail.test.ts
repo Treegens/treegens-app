@@ -148,7 +148,7 @@ test('with a catalogue that says the same as English, the translated email is th
       const b = await sendTo(`lm.same${i}b@example.com`, over, { ...who, locale: 'en-GB' });
       const ra = lastTo(`lm.same${i}a@example.com`), rb = lastTo(`lm.same${i}b@example.com`);
       assert.equal(rb.locale, 'en-GB');
-      const norm = (row: any, id: string, email: string) => row.html.replace(/<html [^>]*>/, '<html>').replaceAll(db.get('SELECT token FROM recipients WHERE envelope_id=?', id).token, 'TOKEN').replaceAll(db.get('SELECT check_code FROM recipients WHERE envelope_id=?', id).check_code.replace(/(.{4})(?=.)/g, '$1-'), 'CODE').replaceAll(db.get('SELECT check_code FROM recipients WHERE envelope_id=?', id).check_code, 'CODE').replaceAll(email, 'EMAIL');
+      const norm = (row: any, id: string, email: string) => row.html.replace(/<html [^>]*>/, '<html>').replace(/\/simple-agreement(-[a-z0-9]+)?\/[a-hjkmnp-z2-9]{8}/g, '/LINK').replaceAll(db.get('SELECT token FROM recipients WHERE envelope_id=?', id).token, 'TOKEN').replaceAll(db.get('SELECT check_code FROM recipients WHERE envelope_id=?', id).check_code.replace(/(.{4})(?=.)/g, '$1-'), 'CODE').replaceAll(db.get('SELECT check_code FROM recipients WHERE envelope_id=?', id).check_code, 'CODE').replaceAll(email, 'EMAIL');
       assert.equal(norm(rb, b.id, `lm.same${i}b@example.com`), norm(ra, a.id, `lm.same${i}a@example.com`), `case ${i}`);
       assert.equal(rb.subject, ra.subject);
       await ada.post(`/envelopes/${a.id}/remind`);

@@ -46,7 +46,8 @@ const consentTxt = async (id: string) => unzipped((await ada.get(`/envelopes/${i
 
 test('the wording in use is one short sentence next to the tick, with nothing of ours above it', () => {
   assert.equal(CONSENT_VERSION, '2026-11-23');
-  assert.equal(CONSENT_HISTORY[0].version, CONSENT_VERSION, 'newest first');
+  // Newest first: the sentence by Finish for someone who signs with no screen (2026-11-29), then the screen's own wording.
+  assert.deepEqual(CONSENT_HISTORY.slice(0, 2).map((h) => h.version), ['2026-11-29', CONSENT_VERSION], 'newest first');
   assert.equal(isConsentVersion(CONSENT_VERSION), true);
   const w = consentWording('Rosa Gardener', true);
   assert.equal(w.agree, 'I agree to sign this document electronically.');
@@ -203,7 +204,7 @@ test('the link opens the details in place, closed when the screen opens, and /he
 // ---- 3. Earlier wordings stay what they were ----------------------------------------------------------------------------
 
 test('the wordings people agreed to before are kept word for word', () => {
-  assert.deepEqual(CONSENT_HISTORY.map((h) => h.version), ['2026-11-23', '2026-11-21', '2026-11-20', '2026-11']);
+  assert.deepEqual(CONSENT_HISTORY.map((h) => h.version), ['2026-11-29', '2026-11-23', '2026-11-21', '2026-11-20', '2026-11']);
   const w = consentWording('Rosa Gardener', true, '2026-11-21');
   assert.equal(w.version, '2026-11-21');
   assert.equal(w.legal, 'This is a simple electronic signature: your name or mark. We record the time, your IP address and each step. The rules differ by country and by kind of document, and some need a handwritten, witnessed, notarised or qualified signature. GrowSigning does not know which kind this document is. If in doubt, ask Rosa Gardener or a lawyer before you sign. By continuing, you accept this electronic method as a valid way for you and the other parties to sign this document.');
