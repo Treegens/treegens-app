@@ -68,7 +68,7 @@ async function limitVisitor(ctx: Ctx, bucket: 'login' | 'setup' | 'password' | '
 const ALREADY_SET_UP = 'This dashboard is already set up. Please sign in with your password.';
 
 /** The one answer to "Forgot your password?", whatever happens next: email or none, an address or none. */
-export const FORGOT_ANSWER = { ok: true, message: 'If email is set up, a link is on its way to the address on file.' } as const;
+export const FORGOT_ANSWER = { ok: true, message: 'If that address belongs to this dashboard, a link is on its way. Check your inbox, and your spam folder too.' } as const;
 const LINK_ENDED = 'This link has ended or was already used. Ask for a new one on the sign-in page.';
 
 function signedIn(ctx: Ctx, passwordVersion: number): Response {
@@ -202,7 +202,12 @@ export const routes: Route[] = [
     if (!isKnownDevice(ctx, req, admin)) await rateLimit(ctx, 'forgot-all', 'everyone', PASSWORD_ATTEMPTS_OVERALL, OVERALL_WINDOW_SEC);
     // The link is made and sent after the answer, so neither its content nor its timing says whether email
     // is set up or where it goes. sendResetLink never throws.
-    ctx.waitUntil(sendResetLink(ctx));
+    const body = await readJson<{ email?: unknown }>(req);
+    const email = typeof body.email === 'string' ? body.email.trim() : '';
+    if (!isEmail(email) || email.length > 254) {
+      throw new HttpError(422, 'invalid', 'Please check the highlighted fields.', { email: 'Enter the email address you use for this dashboard.' });
+    }
+    ctx.waitUntil(sendResetLink(ctx, email));
     return json(FORGOT_ANSWER);
   }),
 

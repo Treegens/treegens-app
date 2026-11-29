@@ -250,15 +250,27 @@ export default defineSuite('admin-auth', { mockCreds: true }, async (t) => {
     const resetEmails = () => s.outbox({ kind: 'email', to: 'jimi@jimicohen.com', subject: 'Your link to choose a new password' });
     const linkIn = (email) => email.links.find((l) => l.includes('/admin/reset?t='));
 
-    await s.step('"Forgot your password?" asks for nothing and sends a link to the address on file', async () => {
+    await s.step('"Forgot your password?" asks for an email address; someone else\'s gets nothing', async () => {
       await page.goto(s.url('/admin'));
       await page.getByRole('heading', { name: 'Sign in', level: 1 }).waitFor();
       await page.getByRole('button', { name: 'Forgot your password?' }).click();
+      await page.getByRole('heading', { name: 'Get a link by email', level: 1 }).waitFor();
+      await page.getByRole('button', { name: 'Email me a link' }).click();
+      await page.getByText('Enter the email address you use for this dashboard.').waitFor();
+      await page.getByLabel('Your email').fill('stranger@example.com');
+      await page.getByRole('button', { name: 'Email me a link' }).click();
       await page.getByRole('heading', { name: 'Check your email', level: 1 }).waitFor();
-      await page.getByText('If email is set up, a link is on its way to the address on file.').waitFor();
-      await page.getByRole('note').filter({ hasText: 'It goes to the address your booking notices go to. It works once, for 30 minutes' }).waitFor();
-      s.expect(await page.getByRole('textbox').count(), 'nothing to fill in').toBe(0);
-      s.expect(await page.locator('body').innerText(), 'the page').not.toContain('jimicohen.com');
+      await page.getByText('If that address belongs to this dashboard, a link is on its way. Check your inbox, and your spam folder too.').waitFor();
+      await s.settle();
+      s.expect(await resetEmails(), 'emails for a stranger').toHaveLength(0);
+      await page.getByRole('button', { name: 'Use a different email' }).click();
+    });
+
+    await s.step('the owner\'s own address gets the link', async () => {
+      await page.getByLabel('Your email').fill('Jimi@JimiCohen.com');
+      await page.getByRole('button', { name: 'Email me a link' }).click();
+      await page.getByRole('heading', { name: 'Check your email', level: 1 }).waitFor();
+      await page.getByRole('note').filter({ hasText: 'We sent it to Jimi@JimiCohen.com, if that is the address on this dashboard' }).waitFor();
       await s.settle();
       const sent = await resetEmails();
       s.expect(sent, 'emails with a link').toHaveLength(1);
@@ -281,7 +293,9 @@ export default defineSuite('admin-auth', { mockCreds: true }, async (t) => {
     let second;
     await s.step('asking again sends a new link, and the first one stops working', async () => {
       await page.getByRole('button', { name: 'Forgot your password?' }).click();
-      await page.getByText('If email is set up, a link is on its way to the address on file.').waitFor();
+      await page.getByLabel('Your email').fill('jimi@jimicohen.com');
+      await page.getByRole('button', { name: 'Email me a link' }).click();
+      await page.getByText('If that address belongs to this dashboard, a link is on its way. Check your inbox, and your spam folder too.').waitFor();
       await s.settle();
       const sent = await resetEmails();
       s.expect(sent, 'emails with a link').toHaveLength(2);
@@ -336,7 +350,11 @@ export default defineSuite('admin-auth', { mockCreds: true }, async (t) => {
       const phone = await s.newPage({ ip: '10.250.2.4', viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
       await phone.goto(s.url('/admin'));
       await phone.getByRole('button', { name: 'Forgot your password?' }).click();
-      await phone.getByText('If email is set up, a link is on its way to the address on file.').waitFor();
+      s.expect(await phone.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'no sideways scrolling').toBe(true);
+      await s.screenshot(phone, 'forgot password email field at 390');
+      await phone.getByLabel('Your email').fill('jimi@jimicohen.com');
+      await phone.getByRole('button', { name: 'Email me a link' }).click();
+      await phone.getByText('If that address belongs to this dashboard, a link is on its way. Check your inbox, and your spam folder too.').waitFor();
       s.expect(await phone.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'no sideways scrolling').toBe(true);
       await s.screenshot(phone, 'forgot password at 390');
       await s.settle();
@@ -372,8 +390,8 @@ export default defineSuite('admin-auth', { mockCreds: true }, async (t) => {
     });
 
     await s.step('asked for directly, the answer is the same as with email', async () => {
-      const answer = await s.visitor().request('POST', '/auth/forgot', { body: {} });
-      s.expect([answer.status, answer.data], 'the answer').toEqual([200, { ok: true, message: 'If email is set up, a link is on its way to the address on file.' }]);
+      const answer = await s.visitor().request('POST', '/auth/forgot', { body: { email: 'jimi@jimicohen.com' } });
+      s.expect([answer.status, answer.data], 'the answer').toEqual([200, { ok: true, message: 'If that address belongs to this dashboard, a link is on its way. Check your inbox, and your spam folder too.' }]);
       await s.settle();
       s.expect(await s.outbox({ kind: 'email' }), 'emails').toHaveLength(0);
     });

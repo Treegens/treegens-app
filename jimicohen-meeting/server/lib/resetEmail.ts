@@ -10,7 +10,7 @@
 import type { Ctx } from './ctx';
 import { clearEmailReset, EMAIL_RESET_TTL_MIN, getAdminAuth, issueEmailReset } from './auth';
 import { emailCanGoOut, renderEmailHtml, renderEmailText, sendEmail } from './email';
-import { mainOf } from './googleAccounts';
+import { accountsOf, mainOf } from './googleAccounts';
 import { getSite, listHosts } from './repo';
 import { isEmail } from './validate';
 
@@ -22,6 +22,19 @@ export async function resetAddress(ctx: Ctx): Promise<{ email: string; name: str
   if (isEmail(owner.email)) return { email: owner.email.trim(), name: owner.name };
   const google = mainOf(owner)?.account.email;
   return isEmail(google) ? { email: google!.trim(), name: owner.name } : null;
+}
+
+/**
+ * Every address that belongs to the owner: their own email (where booking notices go) and every Google
+ * account they connected. A typed address gets a link only when it is one of these, so nobody can have a
+ * link sent to an inbox of their own.
+ */
+export async function ownerAddresses(ctx: Ctx): Promise<{ emails: string[]; name: string } | null> {
+  const [site, hosts] = await Promise.all([getSite(ctx), listHosts(ctx)]);
+  const owner = hosts.find((h) => h.id === site.ownerHostId) ?? hosts.find((h) => h.role === 'owner') ?? null;
+  if (!owner) return null;
+  const all = [owner.email, ...accountsOf(owner).map((a) => a.account.email)].filter((e): e is string => isEmail(e)).map((e) => e.trim());
+  return { emails: [...new Set(all.map((e) => e.toLowerCase()))].map((low) => all.find((e) => e.toLowerCase() === low)!), name: owner.name };
 }
 
 /** Whether "Forgot your password?" can email a link: the dashboard is set up, an address is on file and email can go out. */
@@ -45,13 +58,24 @@ export function resetLinkUrl(ctx: Ctx, token: string): string {
  * Issues a new link (which replaces any earlier one) and emails it. Runs after the visitor has had their
  * answer, which is the same whatever happens here. Never throws.
  */
-export async function sendResetLink(ctx: Ctx): Promise<'sent' | 'not_set_up' | 'no_email' | 'failed'> {
+export async function sendResetLink(ctx: Ctx, typed?: string): Promise<'sent' | 'not_set_up' | 'no_email' | 'not_on_file' | 'failed'> {
   try {
     if (!(await getAdminAuth(ctx))) {
       ctx.log('info', 'auth: a reset link was asked for before the dashboard was set up');
       return 'not_set_up';
     }
-    const to = await resetAddress(ctx);
+    let to = await resetAddress(ctx);
+    if (typed !== undefined) {
+      // The address the owner typed, when it is one of theirs. Any other address gets nothing, and a link
+      // already on its way keeps working: a stranger typing addresses cannot end it.
+      const mine = await ownerAddresses(ctx);
+      const match = mine?.emails.find((e) => e.toLowerCase() === typed.trim().toLowerCase());
+      if (!match) {
+        ctx.log('info', 'auth: a reset link was asked for an address that is not on file');
+        return 'not_on_file';
+      }
+      to = { email: match, name: mine!.name };
+    }
     if (!to || !(await emailCanGoOut(ctx))) {
       // Nothing to send it with. A link asked for earlier still ends: every request replaces the one before.
       await clearEmailReset(ctx);

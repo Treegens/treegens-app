@@ -83,8 +83,8 @@ async function signedIn(ctx: TestCtx, cookie: string): Promise<boolean> {
 }
 
 /** Asks for a link and waits until it has been sent. Answers what the visitor saw. */
-async function forgot(ctx: TestCtx, opts: { cookie?: string } = {}): Promise<{ status: number; body: unknown }> {
-  const res = await post(ctx, '/auth/forgot', {}, opts);
+async function forgot(ctx: TestCtx, opts: { cookie?: string; email?: string } = {}): Promise<{ status: number; body: unknown }> {
+  const res = await post(ctx, '/auth/forgot', { email: opts.email ?? OWNER_EMAIL }, opts);
   const body = await res.json();
   await ctx.settle();
   return { status: res.status, body };
@@ -144,11 +144,11 @@ describe('"Forgot your password?" by email', () => {
     expect(noAddress.sent).toHaveLength(0);
 
     const fresh = makeTestCtx();
-    const res = await post(fresh, '/auth/forgot', {});
+    const res = await post(fresh, '/auth/forgot', { email: OWNER_EMAIL });
     answers.push({ status: res.status, body: await res.json() });
 
     for (const answer of answers) expect(answer).toEqual({ status: 200, body: FORGOT_ANSWER });
-    expect(FORGOT_ANSWER.message).toBe('If email is set up, a link is on its way to the address on file.');
+    expect(FORGOT_ANSWER.message).toBe('If that address belongs to this dashboard, a link is on its way. Check your inbox, and your spam folder too.');
     // The address never shows, in full or in part.
     expect(JSON.stringify(answers)).not.toMatch(/jimi|example\.com|@/);
   });
@@ -318,17 +318,17 @@ describe('"Forgot your password?" by email', () => {
   it('allows 8 requests per visitor in 10 minutes', async () => {
     const { ctx, sent } = await site();
     for (let i = 0; i < 8; i++) expect((await forgot(ctx)).status).toBe(200);
-    const ninth = await post(ctx, '/auth/forgot', {});
+    const ninth = await post(ctx, '/auth/forgot', { email: OWNER_EMAIL });
     expect(ninth.status).toBe(429);
     expect(ninth.headers.get('retry-after')).toBeTruthy();
     await ctx.settle();
     expect(sent).toHaveLength(8);
     // Someone else is not held back by it.
     const other = makeTestCtx({ kv: ctx.kv, env: ctx.env, fetch: ctx.fetch, ip: '198.51.100.20' });
-    expect((await post(other, '/auth/forgot', {})).status).toBe(200);
+    expect((await post(other, '/auth/forgot', { email: OWNER_EMAIL })).status).toBe(200);
     // And the window ends.
     ctx.clock.advance(10 * 60_000);
-    expect((await post(ctx, '/auth/forgot', {})).status).toBe(200);
+    expect((await post(ctx, '/auth/forgot', { email: OWNER_EMAIL })).status).toBe(200);
   });
 
   it('caps requests from everyone together at 40 an hour, except for a browser that signed in before', async () => {
@@ -375,5 +375,39 @@ describe('"Forgot your password?" by email', () => {
     await check(ctx, tokenOf(sent[0]));
     expect(spy).toHaveBeenCalled();
     spy.mockRestore();
+  });
+
+  it('sends the link only to a typed address that is the owner\'s, in any letter case, and to a connected Google account', async () => {
+    const { ctx, sent } = await site();
+    // Someone else's address: the same answer, nothing sent, and a link already on its way keeps working.
+    await forgot(ctx);
+    const token = tokenOf(sent[0]);
+    expect((await forgot(ctx, { email: 'stranger@example.com' })).body).toEqual(FORGOT_ANSWER);
+    expect(sent).toHaveLength(1);
+    expect(await check(ctx, token)).toBe(true);
+
+    // The owner's own address, typed in capitals.
+    await forgot(ctx, { email: OWNER_EMAIL.toUpperCase() });
+    expect(sent).toHaveLength(2);
+    expect(sent[1].to).toEqual([`Jimi Cohen <${OWNER_EMAIL}>`]);
+
+    // A Google account the owner connected.
+    const ownerId = (await getSite(ctx)).ownerHostId;
+    await updateHost(ctx, ownerId, (h) => ({
+      ...h,
+      google: { email: 'jimi.google@gmail.example', refreshTokenEnc: 'v1.x', scopes: [], busyCalendarIds: ['primary'], writeCalendarId: 'primary', gmailSend: false, status: 'ok', connectedAt: ctx.now().toISOString() },
+    }));
+    await forgot(ctx, { email: 'jimi.google@gmail.example' });
+    expect(sent).toHaveLength(3);
+    expect(sent[2].to).toEqual(['Jimi Cohen <jimi.google@gmail.example>']);
+  });
+
+  it('asks for an email address', async () => {
+    const { ctx, sent } = await site();
+    const res = await post(ctx, '/auth/forgot', {});
+    expect(res.status).toBe(422);
+    expect(((await res.json()) as { error: { fields: Record<string, string> } }).error.fields.email).toBe('Enter the email address you use for this dashboard.');
+    await ctx.settle();
+    expect(sent).toHaveLength(0);
   });
 });

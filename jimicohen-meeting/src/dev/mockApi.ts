@@ -975,7 +975,7 @@ on('POST', '/auth/password', ({ body }) => {
 
 // "Forgot your password?" by email. In this mock any link that is not "expired" works.
 on('GET', '/auth/forgot', () => ({ byEmail: true }));
-on('POST', '/auth/forgot', () => ({ ok: true, message: 'If email is set up, a link is on its way to the address on file.' }));
+on('POST', '/auth/forgot', () => ({ ok: true, message: 'If that address belongs to this dashboard, a link is on its way. Check your inbox, and your spam folder too.' }));
 on('POST', '/auth/reset/check', ({ body }) => ({ valid: typeof body.token === 'string' && body.token !== 'expired' }));
 on('POST', '/auth/reset', ({ body }) => {
   if (typeof body.token !== 'string' || body.token === 'expired') fail(410, 'link_ended', 'This link has ended or was already used. Ask for a new one on the sign-in page.');

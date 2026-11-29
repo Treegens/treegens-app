@@ -286,10 +286,10 @@ export async function getForgotOptions(): Promise<{ byEmail: boolean }> {
   return { byEmail: answer?.byEmail === true };
 }
 
-/** POST /auth/forgot: emails a reset link to the owner's address on file. The answer is the same whatever happens. */
-export async function requestResetLink(): Promise<{ message: string }> {
-  const answer = await request<{ message?: unknown }>('POST', '/auth/forgot', { body: {} });
-  return { message: typeof answer?.message === 'string' ? answer.message : 'If email is set up, a link is on its way to the address on file.' };
+/** POST /auth/forgot: emails a reset link to the typed address when it is the owner's. The answer is the same whatever happens. */
+export async function requestResetLink(email: string): Promise<{ message: string }> {
+  const answer = await request<{ message?: unknown }>('POST', '/auth/forgot', { body: { email } });
+  return { message: typeof answer?.message === 'string' ? answer.message : 'If that address belongs to this dashboard, a link is on its way.' };
 }
 
 /** POST /auth/reset/check: whether the link the page was opened with still works. */

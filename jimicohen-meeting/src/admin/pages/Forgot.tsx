@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
+import type { FormEvent } from 'react';
 import { MailCheck } from 'lucide-react';
 import { errorMessage, getForgotOptions, requestResetLink } from '../../lib/api';
-import { Button } from '../../ui';
+import { Button, Field, Input } from '../../ui';
 import { AuthLayout } from '../components/AuthLayout';
 import { Notice } from '../components/Page';
 import Setup from './Setup';
 
 type View =
   | { step: 'checking' }
+  | { step: 'ask' }
   | { step: 'sending' }
   | { step: 'sent'; message: string }
   | { step: 'no-email' }
@@ -15,29 +17,43 @@ type View =
   | { step: 'failed'; message: string };
 
 /**
- * "Forgot your password?" from the sign-in screen. Asks for nothing: a link goes to the owner's address on
- * file at once, and the page says the same whatever happens. When this site cannot send email at all, it
+ * "Forgot your password?" from the sign-in screen. Asks for the owner's email address and sends a link to
+ * it when it is one of theirs (their own email or a connected Google account); the page says the same
+ * whatever happens. When this site cannot send email at all, it
  * says so and shows the setup code way instead, which also stays one tap away after a link was sent.
  */
 export default function Forgot({ onDone, onBack }: { onDone: () => void; onBack: () => void }) {
   const [view, setView] = useState<View>({ step: 'checking' });
+  const [email, setEmail] = useState('');
+  const [emailError, setEmailError] = useState<string | null>(null);
   const started = useRef(false);
 
   const send = async () => {
+    const typed = email.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(typed)) {
+      setEmailError('Enter the email address you use for this dashboard.');
+      setView({ step: 'ask' });
+      return;
+    }
+    setEmailError(null);
     setView({ step: 'sending' });
     try {
-      const { message } = await requestResetLink();
+      const { message } = await requestResetLink(typed);
       setView({ step: 'sent', message });
     } catch (err) {
       setView({ step: 'failed', message: errorMessage(err) });
     }
+  };
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    void send();
   };
 
   useEffect(() => {
     if (started.current) return;
     started.current = true;
     getForgotOptions()
-      .then(({ byEmail }) => (byEmail ? send() : setView({ step: 'no-email' })))
+      .then(({ byEmail }) => setView({ step: byEmail ? 'ask' : 'no-email' }))
       .catch((err: unknown) => setView({ step: 'failed', message: errorMessage(err) }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -82,6 +98,25 @@ export default function Forgot({ onDone, onBack }: { onDone: () => void; onBack:
     );
   }
 
+  if (view.step === 'ask' || view.step === 'checking' || (view.step === 'sending' && !email)) {
+    return (
+      <AuthLayout eyebrow="Forgot your password" title="Get a link by email" description="Enter your email address and we will send you a link to choose a new password.">
+        <form className="adm-auth__fields" onSubmit={submit} noValidate aria-busy={view.step === 'checking'}>
+          <Field label="Your email" error={emailError}>
+            <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" inputMode="email" size="lg" autoFocus placeholder="you@example.com" />
+          </Field>
+          <Button type="submit" variant="primary" size="lg" block iconLeft={<MailCheck size={18} />} disabled={view.step === 'checking'}>
+            Email me a link
+          </Button>
+          {useCode}
+          <Button variant="link" onClick={onBack}>
+            Back to sign in
+          </Button>
+        </form>
+      </AuthLayout>
+    );
+  }
+
   return (
     <AuthLayout
       eyebrow="Forgot your password"
@@ -91,11 +126,14 @@ export default function Forgot({ onDone, onBack }: { onDone: () => void; onBack:
       <div className="adm-auth__fields" aria-busy={busy}>
         {view.step === 'sent' ? (
           <Notice tone="info" title="Open the link in the email">
-            It goes to the address your booking notices go to. It works once, for 30 minutes, and then you choose a new password. Asking again sends a new link and the old one stops working.
+            We sent it to {email.trim()}, if that is the address on this dashboard: your own email or a Google account you connected. It works once, for 30 minutes. Asking again sends a new link and the old one stops working.
           </Notice>
         ) : null}
         <Button variant="secondary" size="lg" block loading={busy} loadingLabel="Sending" iconLeft={<MailCheck size={18} />} onClick={() => void send()}>
           Send another link
+        </Button>
+        <Button variant="link" onClick={() => setView({ step: 'ask' })} disabled={busy}>
+          Use a different email
         </Button>
         {useCode}
         <Button variant="link" onClick={onBack} disabled={busy}>
