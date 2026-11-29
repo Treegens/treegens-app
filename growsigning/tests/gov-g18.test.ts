@@ -5,7 +5,7 @@ import { readEnglish } from './words.ts';
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { boot, Client, signUp, upload, PNG, type Server } from './helpers.ts';
+import { tokenOfLink, boot, Client, signUp, upload, PNG, type Server } from './helpers.ts';
 
 let db: Server['db'];
 let cron: Server['cron'];
@@ -437,7 +437,7 @@ test('after Finish the link used at the counter opens nothing, and the emailed c
   assert.notEqual(fresh, s.token);
   const mail = (await import('./helpers.ts')).mailTo(email).find((m: any) => /^Completed:/.test(m.subject));
   assert.ok(mail, 'the completed email went to the person');
-  assert.ok(String(mail.link || mail.html).includes(`/sign/${fresh}`), 'the completed email carries the new link');
+  assert.equal(await tokenOfLink(mail.link), fresh, 'the completed email carries the new link');
   assert.ok(!String(mail.html).includes(s.token), 'and never the old one');
   const home = browser();
   assert.equal((await home.get(`/sign/${fresh}`)).status, 200);

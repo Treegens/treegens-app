@@ -1,5 +1,6 @@
 import { PDFDocument } from 'pdf-lib';
 import { all, get, run, readBlob } from './db.ts';
+import { personalKey } from './personallink.ts';
 import { seal } from './colcrypt.ts';
 import { now, baseUrl, bad, str, id, isEmail, sha256, fmtCode, HttpError } from './util.ts';
 import { sendMail, type MailStatus } from './mail.ts';
@@ -396,7 +397,12 @@ export async function evidencePack(e: any, madeBy: string): Promise<{ entries: Z
   // Every email stored about the envelope, with what became of it at the mail server and afterwards.
   const codes = new Set<string>([...all('SELECT check_code c FROM recipients WHERE envelope_id=? AND check_code IS NOT NULL', e.id), ...all('SELECT check_code c FROM recipient_members WHERE envelope_id=? AND check_code IS NOT NULL', e.id),
     ...all('SELECT t.check_code c FROM retired_tokens t WHERE t.check_code IS NOT NULL AND (t.envelope_id=? OR t.recipient_id IN (SELECT id FROM recipients WHERE envelope_id=?))', e.id, e.id)].map((x: any) => x.c));
-  const scrub = (html: string) => [...codes].reduce((h, c) => h.split(fmtCode(c)).join('[security code removed]').split(c).join('[security code removed]'), html.replace(SIGN_LINK, '/sign/[link removed]'));
+  // A person's own readable link (growsigning.com/<name>/<key>, personallink.ts) opens the document like /sign/<token>:
+  // the key of every token this envelope's people have or had is taken out too, the name of the document stays.
+  const keys = new Set<string>([...all('SELECT token t FROM recipients WHERE envelope_id=? AND token IS NOT NULL', e.id), ...all('SELECT m.token t FROM recipient_members m JOIN recipients r ON r.id=m.recipient_id WHERE r.envelope_id=? AND m.token IS NOT NULL', e.id),
+    ...all('SELECT t.token t FROM retired_tokens t WHERE t.recipient_id IN (SELECT id FROM recipients WHERE envelope_id=?)', e.id)].map((x: any) => personalKey(x.t)));
+  const unlinked = (html: string) => [...keys].reduce((h, k) => h.split(`/${k}`).join('/[link removed]'), html.replace(SIGN_LINK, '/sign/[link removed]'));
+  const scrub = (html: string) => [...codes].reduce((h, c) => h.split(fmtCode(c)).join('[security code removed]').split(c).join('[security code removed]'), unlinked(html));
   const mails = all('SELECT id, to_email, subject, html, status, error, at, tries, tried_at, delivered_at, bounced_at, bounce_kind, bounce_reason, complained_at FROM emails WHERE envelope_id=? ORDER BY id', e.id);
   const index = [csvRow(['file', 'to', 'subject', 'written_at', 'mail_server', 'tries', 'last_try_at', 'error', 'delivered_at', 'bounced_at', 'bounce_kind', 'bounce_reason', 'marked_as_spam_at', 'stored_html_sha256'])];
   mails.forEach((m: any, i: number) => {

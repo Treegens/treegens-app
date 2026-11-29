@@ -137,6 +137,7 @@ What the test files cover:
 | `tests/ds-web-forms.test.ts` | A form as questions: the open role's fields as questions in reading order with sections, help and choices, the same checks and "Only show when" rules in the browser and on the server, answers kept for one browser for a day (never for another browser or a forged cookie) and gone after, an abandoned form that makes nothing and sends nothing, the whole document with the answers drawn in before anything is made, the envelope made only on going on to sign with the answers as the person's own and a line on its history, a paused form that keeps nothing, the size limit, 20 sets per connection, the fake-notice filter over the answers, a form with no questions as before, the QR link; a second start in the same browser signs the changed answers, the document opens only with the key of the latest save (never for the next person at a shared tablet), a larger save allowance on shared-device forms, and unlabelled fields kept on the document. |
 | `tests/ds-visibility.test.ts` | "Each person sees only their files": the rule (fields, ticks, a witness, no fields, roles that see everything, one file, off), a file someone is not shown absent from every answer of their link and 404 by its address like one that does not exist, its notes, fields, files to read and pinned comments left out, their own completed copy (made through the finishing steps, stored, different for each person, verified by file and listed by ID, attached to their email with its own fingerprint, made again if missing and never replaced by the full one), the certificate line with the fingerprint and no name, names taken out of their trail and their screen, the sender's copy and the evidence pack with everything, ticks that add files, a finished person's files fixed through a correction, groups, witnesses, templates and sign again, the preview, and the account default. |
 | `tests/open-r6.test.ts` | What the repair rounds left open, finished: 44 px targets in every Settings section; a number read two ways said under its own field, about the signer's answer only; a scanned file an editor brings in held until its pictures are read, then checked by the fake-notice filter; who sees which files, and "Everyone else sees every file."; times on the sender's screens (Send button, Documents, Home, the envelope page) in the viewer's zone and order, like the time box; the keys and webhooks section named Developers; old localhost websites shown apart so they can be removed; the must-tick tag kept after a file is opened; the summary refusal worded for people who did not sign. |
+| `tests/easy-signing.test.ts` | Signing made as easy as it can be (29 November 2026): every person's own link reads `growsigning.com/<document-name>/<key>` (the name from the title, -2 to -9 then a short random tail, renamed by the sender with the old email's link still working, the key standing for the person's token and leading to "this link was replaced" after a correction), the name alone opening nothing; no consent screen or box to tick for someone who simply signs (the sentence "By signing, you agree ..." by Finish, recorded under its own wording version when they act, the record saying no box was ticked); a new login sending its first document with no phone number and giving it before the next. |
 
 ## Running it yourself
 
@@ -1636,6 +1637,23 @@ behaviour in the code, not a line in a policy page, and most rows are pinned dow
   out when all of its signatures are already in the balance (40 people on the monthly plan from an empty balance is
   US$40 before anyone signs). The page shows how many a list holds, how many there are, what is missing and what
   that costs before the Send button, from the server's own count (`POST /api/bulk/check`).
+- Each person's own link is readable (owner's decision, 29 November 2026): `growsigning.com/garden-agreement/k7q2mx9f`.
+  The first part is the document's name, given when it is sent (the same name a share link uses, below, reserved and
+  switched off until the sender asks for a share link). The second part is a key of eight letters and digits that
+  stands for that person's signing token (`src/server/personallink.ts`): it opens exactly what `/sign/<token>` opens,
+  with nothing to pick or type first, and stops when the token is replaced. The invitation, the reminders, the
+  completed copy, Copy link, the QR code and Share on WhatsApp all carry it; texts, WhatsApp messages we send, group
+  members' own emails and frames keep `/sign/<token>`. A renamed document keeps its old links working. The evidence
+  pack takes the key out of its copies of the emails, like the token. Public forms and bulk sends keep `/sign/` links,
+  so they do not use up the names of their title.
+- No consent screen for someone who simply signs (owner's decision, 29 November 2026: "no need to click a button if
+  this is the right way to sign for them"). The sentence "By signing, you agree to sign this document electronically."
+  stands above the document and under Finish, with "How electronic signing works" one tap away, and the agreement is
+  recorded when they first put their mark on the page or press Finish, under wording `2026-11-29` (`src/lib/policy.ts`,
+  `NOTICE_CONSENT_VERSION`), whose record says that no box was ticked. The consent screen stays where agreeing does a
+  job of its own: a signing group nobody has taken on, a delegate, in person, a witness, a step that changes the
+  document, an account's own consent terms, files to open before Finish, company stamps, and on a server that sets
+  `NEXT_PUBLIC_SIGN_CONSENT_SCREEN=1`.
 - Share links: a readable address at the top level of the site, such as `growsigning.com/garden-agreement`, for a
   chat, a poster or a QR code, next to the emailed invitations (which work as before).
   - A document: its sender makes the link with one press ("Share link" in the document's More: the dialog opens
@@ -3115,8 +3133,12 @@ it is checked:
 A login that already has a `+` keeps working and signs in as before. Signers and recipients are not affected: a
 document can be sent to any address.
 
-**The phone number.** Asked for on the sign-up form, with a country picker that starts on the country of the
-browser's language. It is kept in international form (E.164) in `users.phone`, read without a library: lengths per
+**The phone number.** Since 29 November 2026 (owner's decision: "No need to put a mobile number before signing,
+collect that after") it is not on the sign-up form and nothing asks for it before the first document: a new login,
+also one made with Google or Microsoft, has `users.phone_rule` 3, sends its first document without a number, is then
+asked once on the "One more thing" screen (it may say Not now), and gives it before its next new document. The rows
+for logins made between 23 and 29 November 2026 below still hold for them. Until then it was asked for on the
+sign-up form, with a country picker that starts on the country of the browser's language. It is kept in international form (E.164) in `users.phone`, read without a library: lengths per
 country for about 215 countries, and the shape of a number for the countries most accounts come from. Premium-rate,
 satellite and made-up numbers (all the same digit) are refused. One number belongs to one login
 ("This number is already used by another account", followed by where to write if the number is yours:

@@ -7,7 +7,8 @@ import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { PDFDocument } from 'pdf-lib';
-import { boot, Client, PNG, draft, simple, upload, tokenFor, signUp, signAll, mailTo, type Server } from './helpers.ts';
+import { tokenOfLink, boot, Client, PNG, draft, simple, upload, tokenFor, signUp, signAll, mailTo, type Server } from './helpers.ts';
+import { personalKey } from '../src/server/personallink.ts';
 import { accountMarks, tapOnMark, restoreMarks, saveBody, sameName, pageTitle, placeFlag, buildItems, keepTitle, readKept, writeKept } from '../src/components/sign/fields.ts';
 import { scanWarning, pageList } from '../src/lib/scans.ts';
 import { extractPages } from '../src/server/text.ts';
@@ -487,7 +488,7 @@ test('a refused email is tried again with growing gaps, the record says the trut
     assert.equal(taken[0].to, 'far@example.com');
     assert.match(taken[0].from, /Jo Sender via GrowSigning/);
     assert.equal(taken[0].replyTo, 'jo@example.com');
-    assert.match(taken[0].text, new RegExp(`/sign/${tokenFor(e.id, 'far@example.com')}`));
+    assert.ok(taken[0].text.includes(`/${personalKey(tokenFor(e.id, 'far@example.com'))}`), 'with the readable link of that person');
     // With the mail server up, "Sent to recipient" is written, and only then.
     const fine = await simple(jo, 'near@example.com');
     await jo.post(`/envelopes/${fine.id}/send`);
@@ -633,7 +634,7 @@ test('two signers on one address each get their own completion email with their 
   assert.equal(done.length, 2, 'one each, not one for the address');
   const forAlex = done.find((m) => m.html.includes('For Alex Rivera: Your document is complete'))!;
   const forBlair = done.find((m) => m.html.includes('For Blair Rivera: Your document is complete'))!;
-  assert.ok(forAlex.link.endsWith(c.alex.token) && forBlair.link.endsWith(c.blair.token), 'each carries the link of the person it names');
+  assert.ok(await tokenOfLink(forAlex.link) === c.alex.token && await tokenOfLink(forBlair.link) === c.blair.token, 'each carries the link of the person it names');
   assert.match(forBlair.html, /This link is for Blair Rivera only/);
   // Someone alone on their address gets the plain heading.
   const solo = await simple(jo, 'alone@example.com', { subject: 'Just me' });

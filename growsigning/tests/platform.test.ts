@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
 import dns from 'node:dns/promises';
-import { boot, Client, simple, mailTo, type Server } from './helpers.ts';
+import { tokenOfLink, boot, Client, simple, mailTo, type Server } from './helpers.ts';
 
 let db: Server['db'];
 let cron: Server['cron'];
@@ -145,7 +145,7 @@ test('links in emails never take their address from a request header', async () 
     await new Client().call('GET', '/me', undefined, forged);
     assert.ok((await cron.tick()).reminded >= 1);
     const reminder = mailTo('reminded@example.com').at(-1)!;
-    assert.match(reminder.link, /\/sign\//);
+    assert.ok(await tokenOfLink(reminder.link), 'a link that opens the signing page');
     assert.ok(!reminder.link.includes('evil.example') && !reminder.html.includes('evil.example'), 'a signing link never points at a host a caller named');
 
     // It is said loudly, and once, however many requests arrive.

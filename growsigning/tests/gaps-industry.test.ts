@@ -5,7 +5,7 @@
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { boot, signUp, upload, draft, simple, signAll, tokenFor, mailTo, Client, PNG, type Server } from './helpers.ts';
+import { boot, signUp, upload, draft, simple, signAll, tokenFor, tokenOfLink, mailTo, Client, PNG, type Server } from './helpers.ts';
 import * as policy from '../src/lib/policy.ts';
 import { resolver, specialAddress } from '../src/server/paydns.ts';
 import { payPrint } from '../src/server/paydrop.ts';
@@ -414,7 +414,7 @@ test('two signers of one envelope finish at the same moment on two addresses, an
   for (const x of signers) {
     const mails = mailTo(x.p.email).filter((m) => m.subject.startsWith('Completed: '));
     assert.equal(mails.length, 1, `${x.p.name} gets one completion email`);
-    assert.ok(mails[0].link.endsWith(`/sign/${x.token}`), 'with their own link');
+    assert.equal(await tokenOfLink(mails[0].link), x.token, 'with their own link');
   }
   assert.equal(mailTo('rhea-twoaddr@example.com').filter((m) => m.subject.startsWith('Completed: ')).length, 1, 'and the sender is told once');
   assert.equal(e.recipients.length, 2);
@@ -425,7 +425,7 @@ test('two people who share one email address finish at the same moment, each wit
   const { signers } = await finishTogether('shared', ['family-shared@example.com', 'family-shared@example.com']);
   const mails = mailTo('family-shared@example.com').filter((m) => m.subject.startsWith('Completed: '));
   assert.equal(mails.length, 2, 'one completion email for each of them, at the one address');
-  assert.deepEqual(mails.map((m) => m.link.split('/sign/')[1]).sort(), signers.map((x) => x.token).sort(), 'each with that person\'s own link');
+  assert.deepEqual((await Promise.all(mails.map((m) => tokenOfLink(m.link)))).sort(), signers.map((x) => x.token).sort(), 'each with that person\'s own link');
   for (const x of signers) assert.ok(mails.some((m) => m.html.includes(`For ${x.p.name}`)), `one of them says it is for ${x.p.name}`);
 });
 

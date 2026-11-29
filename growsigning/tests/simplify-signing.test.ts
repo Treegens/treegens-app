@@ -346,8 +346,9 @@ test('wording 2026-11-21 says again what 2026-11-20 dropped, and tells nobody th
   // the people who agreed to it, so what it says is still pinned here, by its own name.
   assert.equal(CONSENT_VERSION, '2026-11-23');
   // The version rule: every wording ever shown is still there to be read back, newest first.
-  assert.deepEqual(CONSENT_HISTORY.map((h) => h.version), ['2026-11-23', '2026-11-21', '2026-11-20', '2026-11']);
-  for (const v of ['2026-11-23', '2026-11-21', '2026-11-20', '2026-11']) assert.equal(isConsentVersion(v), true, v);
+  // 2026-11-29 is the sentence by Finish for someone who signs with no consent screen (NOTICE_CONSENT_VERSION).
+  assert.deepEqual(CONSENT_HISTORY.map((h) => h.version), ['2026-11-29', '2026-11-23', '2026-11-21', '2026-11-20', '2026-11']);
+  for (const v of ['2026-11-29', '2026-11-23', '2026-11-21', '2026-11-20', '2026-11']) assert.equal(isConsentVersion(v), true, v);
   const old = consentWording('Rosa Gardener', true, '2026-11-20');
   assert.equal(old.practical, 'You can decline, or ask Rosa Gardener for a paper copy instead.', 'what people agreed to on that day is kept word for word');
   const w = consentWording('Rosa Gardener', true, '2026-11-21');

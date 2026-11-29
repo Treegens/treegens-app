@@ -135,9 +135,7 @@ test('an invitation to a team: nobody is invited at a + address, and the invited
   assert.equal((await admin.post('/account/invites', { email: 'mel.member@rules.example', role: 'member' })).status, 200);
   const invite = db.get("SELECT token FROM invites WHERE email='mel.member@rules.example'").token;
   const mel = bare();
-  const without = await mel.post('/auth/signup', { name: 'Mel Member', email: 'mel.member@rules.example', password: PW, invite });
-  assert.equal(without.status, 400, 'an invited member gives a number too');
-  assert.equal(without.data.code, 'phone');
+  // Since 29 November 2026 the form asks no number. One that is given must be the person's own.
   const adminPhone = user('ada.admin@rules.example').phone;
   const taken = await mel.post('/auth/signup', { name: 'Mel Member', email: 'mel.member@rules.example', password: PW, invite, phone: adminPhone });
   assert.equal(taken.status, 409, 'and it is their own, not the admin\'s');
@@ -282,8 +280,8 @@ test('repair: a login that never confirmed its email address does not hold a pho
   assert.equal(user('real.owner@rules.example').phone, '+447911123456');
   const lost = user('never.read@rules.example');
   assert.deepEqual([lost.phone, lost.phone_key], [null, null]);
-  assert.equal((await parked.get('/me')).data.phone.ask, 'now', 'it is asked for a number of its own before it does anything');
-  assert.equal((await parked.post('/contacts', { name: 'A', email: 'a@rules.example' })).data.code, 'phone_needed');
+  // A login made since 29 November 2026 is asked for a number of its own once its first document has gone out.
+  assert.deepEqual([(await parked.get('/me')).data.phone.needed, (await parked.get('/me')).data.phone.ask], [false, null]);
   assert.equal(db.get('SELECT COUNT(*) n FROM users WHERE phone_key=?', user('real.owner@rules.example').phone_key).n, 1, 'still one login per number');
   // Once the owner has confirmed their address the number is theirs, and the refusal says what to do.
   db.run("UPDATE users SET email_verified=1 WHERE email='real.owner@rules.example'");
@@ -392,13 +390,15 @@ test('the picker starts on the country of the browser, and a number is shown wit
   assert.equal(guessCountry(['en-JE']), 'JE', 'Jersey is a country in the picker');
 });
 
-test('sign-up needs a phone number, keeps it in international form, and one number belongs to one login', async () => {
+test('sign-up asks no phone number; one given is kept in international form, and one number belongs to one login', async () => {
   assert.equal(phoneRequired(), true);
+  // No number on the form (the owner's decision, 29 November 2026): the login is made, and nothing is asked yet.
+  const nobody = bare();
+  const none = await join(nobody, { email: 'pia.none@rules.example' });
+  assert.equal(none.status, 200, JSON.stringify(none.data));
+  assert.equal(user('pia.none@rules.example').phone_rule, 3);
+  assert.deepEqual((await nobody.get('/me')).data.phone, { number: null, verified: false, needed: false, ask: null, can_verify: false });
   const c = bare();
-  const none = await join(c, { email: 'pia@rules.example' });
-  assert.equal(none.status, 400);
-  assert.equal(none.data.code, 'phone');
-  assert.match(none.data.error, /Please type your phone number/);
   const short = await join(c, { email: 'pia@rules.example', phone: '0612', phone_country: 'FR' });
   assert.equal(short.status, 400);
   assert.match(short.data.error, /Too short for the country chosen \(France\)/);
@@ -533,29 +533,21 @@ test('Google signs in to the login of the same Gmail mailbox and makes no second
   assert.equal(db.get("SELECT COUNT(*) n FROM users WHERE email_key='dottyexample@gmail.com'").n, 1);
 });
 
-test('a login made with Google or Microsoft is asked for its number once, before the app opens', async () => {
+test('a login made with Google or Microsoft is asked for its number once, after its first document has gone out', async () => {
   for (const [provider, person, email] of [['google', { sub: 'g-new', email: 'gus@gmail.com', name: 'Gus Green' }, 'gus@gmail.com'], ['microsoft', { oid: 'm-new', sub: 's2', email: 'mia@corp.example', xms_edov: true, name: 'Mia Moss' }, 'mia@corp.example']] as [P, any, string][]) {
     const c = bare();
     const r = await signInWith(c, provider, person);
     assert.equal(r.to.pathname, '/signin/done', provider);
     const u = user(email);
-    assert.ok(u && !u.phone && u.phone_rule === 1, provider);
+    // Since 29 November 2026 a new login, Google and Microsoft included, is asked after its first document.
+    assert.ok(u && !u.phone && u.phone_rule === 3, provider);
     let me = (await c.get('/me')).data;
-    assert.deepEqual([me.phone.needed, me.phone.ask, me.phone.number], [true, 'now', null], 'the app shows the One more thing screen and nothing else');
-    // It cannot be put off, and nothing at all is done with the login before it is given: the server refuses, not
-    // only the screen (the skeptic's finding, 23 November 2026: invitations, counter sends and public pages went out).
-    assert.equal((await c.post('/me/phone/later')).status, 409);
-    for (const [path, body] of [['/envelopes', { subject: 'x' }], ['/api-keys', { name: 'k' }], ['/account/invites', { email: `friend-${provider}@rules.example`, role: 'member' }],
-      ['/counter/start', { name: 'Walk In', email: 'walk@rules.example', template_id: 'tpl_x' }], ['/clickwraps', { name: 'Terms' }], ['/clickwraps/cw_x/publish', {}], ['/powerforms', { template_id: 'tpl_x' }], ['/contacts', { name: 'A', email: 'a@rules.example' }]] as [string, any][]) {
-      const r = await c.post(path, body);
-      assert.deepEqual([r.status, r.data.code], [403, 'phone_needed'], `${provider} POST ${path}`);
-      assert.match(r.data.error, /^Please add your phone number first\./);
-    }
-    assert.equal(db.get('SELECT COUNT(*) n FROM invites WHERE email=?', `friend-${provider}@rules.example`).n, 0, 'no invitation email went to anyone');
-    assert.equal(db.get('SELECT COUNT(*) n FROM envelopes WHERE account_id=?', me.account.id).n, 0);
-    // Reading, and the ways out, stay open.
-    assert.equal((await c.get('/envelopes')).status, 200);
-    // Ten seconds: one number, and the app is open.
+    assert.deepEqual([me.phone.needed, me.phone.ask, me.phone.number], [false, null, null], 'nothing stands between the person and their first document');
+    const first = await simple(c, `first-${provider}@rules.example`);
+    assert.equal((await c.post(`/envelopes/${first.id}/send`)).status, 200, 'the first document goes out with no number');
+    me = (await c.get('/me')).data;
+    assert.deepEqual([me.phone.needed, me.phone.ask], [true, 'may_wait'], 'then the One more thing screen asks once, and may be put off');
+    // Ten seconds: one number.
     const taken = await c.post('/me/phone', { phone: '+33612345678' });
     assert.equal(taken.status, 409);
     const ok = await c.post('/me/phone', provider === 'google' ? { phone: '0171 2345678', phone_country: 'DE' } : { phone: '0501 234 56 99', phone_country: 'TR' });
@@ -579,7 +571,7 @@ test('a login made with Google or Microsoft is asked for its number once, before
   // Signing out and closing the login are never behind the question.
   const c = bare();
   await signInWith(c, 'google', { sub: 'g-leaves', email: 'leaves@gmail.com', name: 'Lea Leaves' });
-  assert.equal((await c.get('/me')).data.phone.ask, 'now');
+  assert.equal((await c.get('/me')).data.phone.ask, null, 'asked after the first document, not before');
   assert.equal((await c.post('/auth/logout')).status, 200);
 });
 
@@ -768,7 +760,7 @@ test('no verification text without a provider; with one, checking by code is off
 test('the form, the privacy and security pages, the help page, the README and the API description say it', async () => {
   const read = (f: string) => fs.readFileSync(path.join(ROOT, f), 'utf8');
   const form = read('src/components/AuthForm.tsx');
-  assert.match(form, /PhoneField/);
+  assert.doesNotMatch(form, /PhoneField/, 'the sign-up form asks no number (29 November 2026)');
   assert.match(form, /auth\.plus_email/);
   assert.match(read('src/components/PhoneField.tsx'), /phone\.why/);
   assert.match(read('src/components/AppShell.tsx'), /PhoneRequired/);
@@ -778,7 +770,7 @@ test('the form, the privacy and security pages, the help page, the README and th
   assert.match(read('.env.example'), /SIGNUP_PHONE/);
   const spec = (await new Client().get('/openapi.json')).data;
   const body = spec.paths['/auth/signup'].post.requestBody.content['application/json'].schema;
-  assert.ok(body.required.includes('phone'));
+  assert.ok(!body.required.includes('phone'));
   assert.match(body.properties.phone.description, /international form/);
   assert.match(body.properties.email.description, /\+/);
   assert.ok(body.properties.phone_country);

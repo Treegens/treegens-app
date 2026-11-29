@@ -6,7 +6,7 @@
 import test, { before } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { boot, Client, signUp, simple, mailTo, tokenFor } from './helpers.ts';
+import { tokenOfLink, boot, Client, signUp, simple, mailTo, tokenFor } from './helpers.ts';
 import {
   STEP_NAMES, COMMON_FIELDS, isCommonField, ROLE_CHOICES, ROLE_WORDS, ROLE_CAP, MORE_CAP, STEP3_MORE_CAP, canSendMyself, moreLines, personSummary,
   isBlankPerson, onlyMe, savingLine, paletteKinds, personLabel, personInSentence, noAddressWords, NUDGE, checkChoices, checkValue, checkPatch, checkHasCode, NO_CHECK_SAYS,
@@ -290,7 +290,7 @@ test('Sign now sends without an invitation email to the sender, answers with the
   const r = await c.post(`/envelopes/${e.id}/send`, { sign_now: true });
   assert.equal(r.status, 200, JSON.stringify(r.data));
   assert.equal(r.data.envelope.status, 'sent');
-  assert.equal(r.data.sign_url, `http://test.local/sign/${tokenFor(e.id, who.email)}`);
+  assert.equal(await tokenOfLink(r.data.sign_url), tokenFor(e.id, who.email));
   assert.equal(mailTo(who.email).length, before, 'no invitation email to the person who is already looking at it');
   const lines = audit(e.id);
   assert.ok(lines.some((l) => l.action === 'Not emailed' && l.detail === signNowNote(`${who.name} <${who.email}>`)), JSON.stringify(lines));
@@ -323,7 +323,7 @@ test('Sign now cannot be used to skip anybody else\'s email, to get a colleague\
   const forOther = await simple(c, 'sam.now@example.com');
   const b = await c.post(`/envelopes/${forOther.id}/send`, { sign_now: true });
   assert.equal(b.data.sign_url, undefined);
-  assert.equal(mailTo('sam.now@example.com').filter((m) => m.link?.includes('/sign/')).length, 1);
+  assert.equal(mailTo('sam.now@example.com').filter((m) => !!m.link).length, 1);
   // 2. Only true is yes. A word in quotes is an ordinary send.
   const quoted = await ownDraft(c, who);
   const q = await c.post(`/envelopes/${quoted.id}/send`, { sign_now: 'true' });
@@ -600,7 +600,7 @@ test('Sign now through the sender\'s own API key gives the link; a colleague\'s 
   const before = mailTo(who.email).length;
   const r = await viaKey(key, `/envelopes/${e.id}/send`, { sign_now: true });
   assert.equal(r.status, 200, JSON.stringify(r.data));
-  assert.match(String(r.data.sign_url || ''), /\/sign\//, 'the owner of the key is the sender: the link comes back, as the API description says');
+  assert.ok(await tokenOfLink(String(r.data.sign_url || 'http://x/')), 'the owner of the key is the sender: the link comes back, as the API description says');
   assert.equal(mailTo(who.email).length, before, 'and no invitation is written');
   assert.equal(signNowFor({ recipients: [{ role: 'signer', email: who.email }] }, { email: who.email }, 'someone.else@example.com', true), null);
   assert.equal(signNowFor({ recipients: [{ role: 'signer', email: who.email }] }, { email: who.email }, null, true), null);

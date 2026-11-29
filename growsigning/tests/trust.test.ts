@@ -2,7 +2,7 @@
 // fixing a sent envelope, lost links, deadlines, fake emails, noisy notifications, data ownership, team continuity.
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
-import { boot, Client, PNG, draft, simple, tokenFor, signUp, signAll, mailTo, type Server } from './helpers.ts';
+import { boot, Client, PNG, draft, simple, tokenFor, tokenOfLink, signUp, signAll, mailTo, type Server } from './helpers.ts';
 
 let db: Server['db'];
 let env: Server['env'];
@@ -101,7 +101,7 @@ test('lost and replaced links are recoverable without the sender', async () => {
   assert.equal((await anon.post('/public/links/resend', { token: old })).status, 200);
   const fresh = mailTo('found@example.com').at(-1)!;
   assert.match(fresh.html, /You asked for a fresh link/);
-  assert.equal((await anon.get(fresh.link.replace('http://test.local', '').replace('/sign/', '/sign/'))).status, 200);
+  assert.equal((await anon.get(`/sign/${await tokenOfLink(fresh.link)}`)).status, 200);
 
   // "I cannot find the email": the links go to that inbox and nowhere else.
   const before = mailTo('found@example.com').length;

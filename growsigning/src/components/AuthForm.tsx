@@ -10,9 +10,9 @@ import { signedOutNotice } from '@/lib/signinrules';
 import { useSso, SsoChoice } from './SsoSignIn';
 import { usePublicT } from './publicLang';
 import { PRICING } from '@/lib/impact';
-// The rules for a new login (src/lib/signup.ts): no + in the address, and a phone number.
+// The rules for a new login (src/lib/signup.ts): no + in the address. The phone number is asked after the first
+// document has gone out, not here (src/server/signuprules.ts).
 import { plusInEmail, withoutPlus } from '@/lib/signup';
-import { PhoneField, usePhone, phoneBody, phoneProblem } from './PhoneField';
 
 type Mode = 'login' | 'signup' | 'forgot' | 'reset';
 type Provider = { id: string; name: string };
@@ -24,13 +24,9 @@ export function AuthForm({ mode }: { mode: Mode }) {
   const list = (names: string[]) => listIn(T, names);
   const [f, setF] = useState({ name: '', email: '', password: '', code: '' });
   const [q, setQ] = useState<URLSearchParams | null>(null);
-  // The phone number of a new login, with the country picker on the country of the browser's language.
-  const [phone, setPhone] = usePhone();
   // Said under the email box the moment a + is typed: a new login cannot be made with one.
   const plus = mode === 'signup' && plusInEmail(f.email);
   const [error, setError] = useState('');
-  // The form was sent with a number that does not read as one: the line under the phone box says so, once.
-  const [showPhone, setShowPhone] = useState(false);
   // Editing any box takes the message above the button away: it was about what the form held before.
   const edit = (next: Partial<typeof f>) => (setError(''), setF((s) => ({ ...s, ...next })));
   const [done, setDone] = useState('');
@@ -92,14 +88,13 @@ export function AuthForm({ mode }: { mode: Mode }) {
     // above the button: the keyboard goes to the first box that needs another look.
     const form = e.currentTarget as HTMLFormElement;
     if (plus) return (setError(''), form.querySelector<HTMLInputElement>('input[type=email]')?.focus());
-    if (mode === 'signup' && !sso.active && phoneProblem(phone, T.lang)) return (setError(''), setShowPhone(true), form.querySelector<HTMLInputElement>('input[type=tel]')?.focus());
     setBusy(true);
     setError('');
     setCameBack('');
     sso.clearError();
     try {
       if (mode === 'login' || mode === 'signup') {
-        const r = await api(`/auth/${mode}`, { body: { ...f, ...(mode === 'signup' ? phoneBody(phone) : {}), invite: q?.get('invite') || undefined, ...(mode === 'login' && sso.wayBack ? { way_back: true } : {}) } });
+        const r = await api(`/auth/${mode}`, { body: { ...f, invite: q?.get('invite') || undefined, ...(mode === 'login' && sso.wayBack ? { way_back: true } : {}) } });
         // Two-step login: no session yet. The second screen asks for the code (src/server/twostep.ts), and whatever
         // the sign-in carries (an invitation, a closing login) is done after it.
         if (r.two_step) return window.location.assign(`/login/two-step${q?.get('next') ? `?next=${encodeURIComponent(q.get('next')!)}` : ''}`);
@@ -158,7 +153,6 @@ export function AuthForm({ mode }: { mode: Mode }) {
             {mode === 'signup' && <p className="auth-plus" role="alert">{plus ? <>{T('auth.plus_email')}{withoutPlus(f.email) && !q?.get('invite') && <> <button type="button" className="auth-plus-use" onClick={() => edit({ email: withoutPlus(f.email) })}>{T('auth.plus_use', { email: withoutPlus(f.email) })}</button></>}</> : null}</p>}
             {(mode === 'login' || mode === 'signup') && sso.found && <SsoChoice sso={sso} mode={mode} q={q} />}
             {mode !== 'forgot' && !sso.active && <label className="f"><span>{mode === 'reset' ? T('auth.new_password') : T('auth.password')} {mode !== 'login' && <span className="hint">{T('auth.password_hint')}</span>}</span><input type="password" value={f.password} onChange={(e) => edit({ password: e.target.value })} required minLength={mode === 'login' ? 1 : 8} autoComplete={mode === 'login' ? 'current-password' : 'new-password'} /></label>}
-            {mode === 'signup' && !sso.active && <PhoneField T={T} value={phone} onChange={(v) => (setError(''), setPhone(v))} lang={T.lang} show={showPhone} />}
             {/* The plan code box shows only when the link brought a code: without one it was a question most people
                 could not answer. A code can still be added afterwards on the Plan page. */}
             {mode === 'signup' && !q?.get('invite') && !sso.active && !!q?.get('code') && <label className="f"><span>{T('auth.plan_code')} <span className="hint">{T('auth.plan_code_hint')}</span></span><input value={f.code} onChange={(e) => setF({ ...f, code: e.target.value })} autoComplete="off" /></label>}

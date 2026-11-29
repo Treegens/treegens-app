@@ -14,7 +14,7 @@ import { sendMail } from './mail.ts';
 import { creditsEnabled, available, isChargeable } from './credits.ts';
 import {
   loadEnvelope, publicEnvelope, createEnvelope, saveDraft, copyEnvelope, sendEnvelope, voidEnvelope, remindEnvelope,
-  correctRecipient, correctEnvelope, extendEnvelope, auditTrail, verifyChain, buildPdf, finalPdf, audit, signUrl, senderOf, outOfSignatures,
+  correctRecipient, correctEnvelope, extendEnvelope, auditTrail, verifyChain, buildPdf, finalPdf, audit, signUrl, inviteUrl, senderOf, outOfSignatures,
   advance, assertMayEmail, formNeedsSignatures, type Actor,
 } from './envelopes.ts';
 import { hmac, safeEqual } from './util.ts';
@@ -545,7 +545,7 @@ route('POST', '/envelopes/:id/send', async (c) => {
   clearSchedule(e.id);
   const sent = loadEnvelope(e.id);
   const mine_ = now ? sent.recipients.find((r: any) => r.id === now.id) : null;
-  return { envelope: publicEnvelope(sent), warnings: sendWarnings(sent), ...(mine_?.token ? { sign_url: signUrl(mine_) } : {}) };
+  return { envelope: publicEnvelope(sent), warnings: sendWarnings(sent), ...(mine_?.token ? { sign_url: inviteUrl(mine_) } : {}) };
 });
 
 // The check before sending, for the review step of the editor and for anyone who wants to look before they send:
@@ -654,7 +654,7 @@ route('POST', '/envelopes/:id/recipient-view', async (c) => {
     OR link_issued_at <= COALESCE((SELECT MAX(retired_at) FROM retired_tokens WHERE recipient_id=recipients.id), ''))`,
     now(), r.id, new Date(Date.now() - 864e5).toISOString()).changes;
   if (first) audit(e.id, c.actor, 'Signing link issued', labelOf(r));
-  return { url: framed || signUrl(r) };
+  return { url: framed || inviteUrl(r) };
 });
 
 route('GET', '/envelopes/:id/download', async (c) => {

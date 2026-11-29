@@ -30,10 +30,16 @@ const urlOf = (name: string) => `${baseUrl()}/${name}`;
 const view = (row: any): ShareLink => ({ name: row.name, url: urlOf(row.name), active: !!row.active });
 const targetLives = (row: any): boolean => !!get(row.kind === 'form' ? 'SELECT 1 x FROM powerforms WHERE id=?' : "SELECT 1 x FROM envelopes WHERE id=? AND kind='envelope'", row.target_id);
 
+// Every envelope sent to people with an email address is given its name when it goes out (reserveEnvelopeName), so
+// that each person's own link reads growsigning.com/<name>/<key> (personallink.ts). Such a name starts switched off
+// and marked made_by 'send': the bare address then answers like a name nobody has, and the sender still has "no share
+// link" until they ask for one. Asking switches that same name on.
+const reserved = (row: any) => !!row && !row.active && row.made_by === 'send';
+
 /** The link of an envelope or a form as it stands: working, or switched off by its sender. null when it has none. */
 export function shareLinkOf(kind: ShareKind, targetId: string): ShareLink | null {
   const row = get('SELECT * FROM share_links WHERE kind=? AND target_id=? AND ended_at IS NULL', kind, targetId);
-  return row ? view(row) : null;
+  return row && !reserved(row) ? view(row) : null;
 }
 
 /** Why this name cannot be given out, whoever asks: its form, a page of ours, or a name that reads as a brand's notice. */
@@ -76,7 +82,8 @@ export function suggestShareName(kind: ShareKind, targetId: string, title: strin
 export function saveShareLink(kind: ShareKind, targetId: string, accountId: string, title: string, change: { name?: unknown; active?: unknown }): ShareLink {
   const has = get('SELECT * FROM share_links WHERE kind=? AND target_id=? AND ended_at IS NULL', kind, targetId);
   const wanted = change.name === undefined || change.name === null || change.name === '' ? (has?.name ?? suggestShareName(kind, targetId, title)) : tidyShareName(change.name);
-  const active = change.active === undefined ? (has ? !!has.active : true) : !!change.active;
+  // A name only reserved for the people's own links is not a link the sender switched off: asking for one switches it on.
+  const active = change.active === undefined ? (has && !reserved(has) ? !!has.active : true) : !!change.active;
   if (!has || wanted !== has.name) {
     const no = shareNameRefusal(wanted);
     if (no) {
@@ -85,12 +92,14 @@ export function saveShareLink(kind: ShareKind, targetId: string, accountId: stri
       const ok = (c: string) => !shareNameRefusal(c) && freeFor(c, kind, targetId);
       const longer = wanted.length >= 3 ? shareNameFrom(`${wanted} ${kind === 'form' ? 'form' : 'agreement'}`) : '';
       const next = (longer && nextFreeName(longer, ok)) || suggestShareName(kind, targetId, title);
-      throw bad(no, 422, { code: 'share_name', suggestion: next && next !== has?.name && ok(next) ? next : null });
+      // A name only reserved for the people's own links is a way forward: asking for it switches it on.
+      const current = has && !reserved(has) ? has.name : null;
+      throw bad(no, 422, { code: 'share_name', suggestion: next && next !== current && ok(next) ? next : null });
     }
   }
   return tx(() => {
     if (has && wanted === has.name) {
-      run('UPDATE share_links SET active=? WHERE name=?', active ? 1 : 0, has.name);
+      run('UPDATE share_links SET active=?, made_by=NULL WHERE name=?', active ? 1 : 0, has.name);
       return view({ ...has, active });
     }
     if (!freeFor(wanted, kind, targetId)) {
@@ -105,6 +114,38 @@ export function saveShareLink(kind: ShareKind, targetId: string, accountId: stri
     return view({ name: wanted, active });
   });
 }
+
+/**
+ * The name an envelope's people's own links carry, given when it is sent: the share link's name when it has one, else
+ * a new one made from its title and kept switched off (see `reserved`), or switched on with SHARE_LINKS_AUTO=1. A
+ * common title ("NDA") that is taken up to nda-9 gets a short random tail (nda-k7q2) rather than nda-417. Envelopes
+ * from a public form or a bulk send keep their /sign/ links: one name each would use up the names of their title.
+ * Never fails the send: with no name the links are the /sign/ ones, as before.
+ */
+export function reserveEnvelopeName(e: { id: string; account_id: string; subject: string; powerform_id?: string | null; bulk_id?: string | null }): string | null {
+  try {
+    const has = get("SELECT name FROM share_links WHERE kind='envelope' AND target_id=? AND ended_at IS NULL", e.id);
+    if (has) return has.name;
+    if (e.powerform_id || e.bulk_id) return null;
+    let base = shareNameFrom(listName(e.subject));
+    if (base.length < 3 || shareNameRefusal(base)) {
+      const longer = base ? shareNameFrom(`${base} agreement`) : '';
+      base = longer && !shareNameRefusal(longer) ? longer : 'document-to-sign';
+    }
+    const ok = (c: string) => isShareName(c) && !shareNameRefusal(c) && freeFor(c, 'envelope', e.id);
+    const cut = (tail: string) => `${base.slice(0, 60 - tail.length).replace(/-+$/g, '')}${tail}`;
+    const tries = [base, ...[2, 3, 4, 5, 6, 7, 8, 9].map((n) => cut(`-${n}`)), ...Array.from({ length: 6 }, () => cut(`-${randomTail()}`))];
+    const name = tries.find(ok);
+    if (!name) return null;
+    const on = shareLinksAuto();
+    run('INSERT INTO share_links (name, kind, target_id, account_id, active, created_at, made_by) VALUES (?,?,?,?,?,?,?)', name, 'envelope', e.id, e.account_id, on ? 1 : 0, now(), on ? null : 'send');
+    return name;
+  } catch {
+    return null;
+  }
+}
+const TAIL = 'abcdefghjkmnpqrstuvwxyz23456789';
+const randomTail = () => Array.from(crypto.getRandomValues(new Uint8Array(4)), (b) => TAIL[b % TAIL.length]).join('');
 
 /** A link for something just made, when a free name comes out of its title. Never fails the making itself. */
 export function autoShareLink(kind: ShareKind, targetId: string, accountId: string, title: string): ShareLink | null {
@@ -165,7 +206,8 @@ export function sharePage(name: string): SharePage {
   if (!isShareName(name)) return { state: 'none' };
   const row = get('SELECT * FROM share_links WHERE name=?', name);
   if (!row) return { state: 'none' };
-  if (row.ended_at) return targetLives(row) ? { state: 'renamed' } : { state: 'none' };
+  if (row.ended_at) return targetLives(row) && row.made_by !== 'send' ? { state: 'renamed' } : { state: 'none' };
+  if (reserved(row)) return { state: 'none' };
   if (!row.active) return targetLives(row) ? { state: 'off' } : { state: 'none' };
   // A name given out before the lists in sharename.ts grew, which would be refused today: it stops.
   if (shareNameRefusal(name)) return { state: 'none' };

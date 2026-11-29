@@ -6,7 +6,10 @@
 //      login is made or moved: sign-up, Google and Microsoft, an organisation's sign-in, an invitation to a team, a
 //      change of address. A login that already has a + keeps working. Signers and recipients are never checked.
 //   2. A phone number for every login, kept in international form, one login per number unless a person who runs
-//      the server allowed that number for more. It is asked for on the sign-up form. A login made with Google or
+//      the server allowed that number for more. Since 29 November 2026 (owner's decision) it is not asked for on the
+//      sign-up form or before the first document: a new login (phone_rule 3) sends its first document without one, is
+//      then asked once and may say "Not now", and needs it before its next new document. Before that day:
+//      It is asked for on the sign-up form. A login made with Google or
 //      Microsoft gives it once on the "One more thing" screen before the app opens. A login from before this rule is
 //      asked once, may say "Not now", and needs it before it sends its next new document: nothing that is already
 //      out is touched, and keys and public forms that already work go on working.
@@ -115,6 +118,9 @@ export function savePhone(userId: string, e164: string) {
 }
 
 export type PhoneAsk = 'now' | 'may_wait' | 'before_send' | null;
+// Whether this login has sent anything to other people yet (owner's decision, 29 November 2026: "No need to put a
+// mobile number before signing, collect that after").
+const sentOne = (userId: string): boolean => !!get("SELECT 1 x FROM envelopes WHERE sender_id=? AND kind='envelope' AND status != 'draft' LIMIT 1", userId);
 /**
  * Where a login stands. ask: 'now' the app opens only the screen that asks (a login made since the rule); 'may_wait'
  * a login from before the rule is asked once and may say not now; 'before_send' it said not now, and is asked again
@@ -124,7 +130,10 @@ export function phoneState(u: any): { number: string | null; verified: boolean; 
   const has = typeof u?.phone === 'string' && !!u.phone;
   // "Has the login given a number" is read from its fingerprint, which is never encrypted: a server whose encryption
   // key is missing for a while cannot read the number, and must not ask everyone for it again or shut them out.
-  const needed = !has && !u?.phone_key && phoneRequired() && Number(u?.phone_rule) !== 2;
+  // A login made since 29 November 2026 (phone_rule 3) is not asked until its first document has gone out: then
+  // like a login from before the rule, asked once with "Not now", and needed before its next new document.
+  const later = Number(u?.phone_rule) === 3 && !!u?.id && !sentOne(u.id);
+  const needed = !has && !u?.phone_key && phoneRequired() && Number(u?.phone_rule) !== 2 && !later;
   const ask: PhoneAsk = !needed ? null : Number(u?.phone_rule) === 1 ? 'now' : u?.phone_asked_at ? 'before_send' : 'may_wait';
   return { number: has ? showPhone(u.phone) : null, verified: has && !!u.phone_verified_at, needed, ask, can_verify: has && !u.phone_verified_at && !!smsProvider() };
 }
@@ -147,7 +156,7 @@ export function phoneBeforeSend(c: Ctx) {
 const OPEN_WITHOUT_PHONE = [/^GET /, /^POST \/me\/phone/, /^POST \/auth\//, /^POST \/me\/delete$/, /^POST \/me\/email\/confirm/, /^POST \/(support|help)\b/,
   /^[A-Z]+ \/me\/two-step/, /^POST \/me\/password$/, /^[A-Z]+ \/me\/sessions/, /^[A-Z]+ \/me\/idle/, /^POST \/account\/leave$/];
 export function phoneGate(auth: Auth | null, what: string) {
-  if (auth?.via !== 'session' || phoneState(auth.user).ask !== 'now') return;
+  if (auth?.via !== 'session' || Number(auth.user?.phone_rule) !== 1 || phoneState(auth.user).ask !== 'now') return;
   if (OPEN_WITHOUT_PHONE.some((re) => re.test(what))) return;
   throw new HttpError(403, 'Please add your phone number first. It takes ten seconds. Until then nothing else can be done with this login, and nothing was changed.', { code: 'phone_needed' });
 }

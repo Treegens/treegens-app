@@ -6,7 +6,7 @@
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { boot, Client, simple, tokenFor, signUp, mailTo, type Server } from './helpers.ts';
+import { boot, Client, simple, tokenFor, tokenOfLink, signUp, mailTo, type Server } from './helpers.ts';
 import { CONSENT_VERSION, consentWording, consentPlain, isConsentVersion, adoptLine, LANGUAGE_NOTE } from '../src/lib/policy.ts';
 import { usd, CURRENCY_NOTE } from '../src/lib/impact.ts';
 import { PDFDocument } from 'pdf-lib';
@@ -671,7 +671,8 @@ test('a person with a name and no address gets nothing from us, the record says 
 
   // Their page knows there is no address, so it never promises an email.
   const tok = linkOf(e.id).token;
-  assert.equal(view.data.url, `http://test.local/sign/${tok}`);
+  // The link the sender copies is the readable one (growsigning.com/<name>/<key>), and it opens this person's page.
+  assert.equal(await tokenOfLink(view.data.url), tok);
   const w = new Client();
   assert.equal((await w.get(`/sign/${tok}`)).data.recipient.link_by_sender, true);
   const done = await signWith(tok, w);

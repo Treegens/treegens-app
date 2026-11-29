@@ -15,7 +15,8 @@ import { SHARE_LOOKUPS_PER_MINUTE, SHARE_CODE_ASKS_PER_HOUR, SHARE_CODE_TRIES_PE
 const out = (e: any) => e.status === 'sent';
 function envelopeAnswer(e: any) {
   // SHARE_LINKS_AUTO=1: a sent document gets its link the first time its sender looks, unless it ever had one.
-  if (shareLinksAuto() && out(e) && !get("SELECT 1 x FROM share_links WHERE kind='envelope' AND target_id=?", e.id)) autoShareLink('envelope', e.id, e.account_id, e.subject);
+  // A name that was only reserved for the people's own links (made_by 'send', sharelinks.ts) is no link it had.
+  if (shareLinksAuto() && out(e) && !get("SELECT 1 x FROM share_links WHERE kind='envelope' AND target_id=? AND made_by IS NOT 'send'", e.id)) autoShareLink('envelope', e.id, e.account_id, e.subject);
   const link = shareLinkOf('envelope', e.id);
   return { share_link: link, suggestion: link ? null : suggestShareName('envelope', e.id, e.subject), can_share: out(e) };
 }

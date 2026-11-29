@@ -6,7 +6,7 @@
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { boot, Client, signUp, upload, mailTo, PNG, type Server } from './helpers.ts';
+import { tokenOfLink, boot, Client, signUp, upload, mailTo, PNG, type Server } from './helpers.ts';
 import { englishIf } from './words.ts';
 
 let s: Server;
@@ -183,7 +183,7 @@ test('at send time every member gets their own email and their own link, and the
   for (const m of members) {
     const mail = mailTo(m.email);
     assert.equal(mail.length, 1, `${m.email} got one email`);
-    assert.ok(mail[0].link.endsWith(`/sign/${linkOf(e.id, m.email)}`), 'with their own link');
+    assert.equal(await tokenOfLink(mail[0].link), linkOf(e.id, m.email), 'with their own link');
     assert.match(mail[0].html, /This was sent to HR team \(3 people\), and any one of you can sign it/);
     assert.match(mail[0].html, /The first of you who agrees to do so takes it on/);
   }
@@ -509,7 +509,7 @@ test('reminders go to every member who can still act, not to one who turned them
   const r1 = ok(await c.post(`/envelopes/${e.id}/remind`, { recipient_id: rid }));
   assert.equal(r1.reminded, 1, 'one recipient reminded');
   assert.deepEqual([count(maya), count(ben), count(cy)], [1, 1, 0]);
-  assert.ok(mailTo(ben).at(-1).link.endsWith(`/sign/${linkOf(e.id, ben)}`), 'a reminder carries the member\'s own link');
+  assert.equal(await tokenOfLink(mailTo(ben).at(-1).link), linkOf(e.id, ben), 'a reminder carries the member\'s own link');
 
   ok(await agree(linkOf(e.id, ben)));
   ok(await c.post(`/envelopes/${e.id}/remind`, { recipient_id: rid }));
@@ -693,7 +693,7 @@ test('a correction changes who can act: someone added gets a link, someone taken
   assert.equal(r.claimed_by, null, 'Maya had it and was taken out: nobody has it now');
   assert.deepEqual(values(e.id), [''], 'and what she typed went with her');
   assert.equal(mailTo(dee).length, 1, 'Dee is emailed her own link at once');
-  assert.ok(mailTo(dee)[0].link.endsWith(`/sign/${linkOf(e.id, dee)}`));
+  assert.equal(await tokenOfLink(mailTo(dee)[0].link), linkOf(e.id, dee));
   assert.ok(subjects(maya).includes('No longer needed: Staff handbook'), 'Maya is told');
   const gone = await from().get(`/sign/${mayaLink}`);
   assert.equal(gone.data.recipient?.group?.state ?? gone.data.code, 'removed');

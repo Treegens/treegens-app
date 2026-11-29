@@ -6,7 +6,7 @@ import { PdfDoc } from '@/components/PdfDoc';
 import { HandBack } from '@/components/HandBack';
 import { AdoptSignature, type SavedMark } from '@/components/SignaturePad';
 import { formatDate, formatDateValue, deviceZone } from '@/lib/dates';
-import { consentWording, consentPart } from '@/lib/policy';
+import { consentWording, consentPart, NOTICE_CONSENT_VERSION } from '@/lib/policy';
 import { NUMBER_HINT } from '@/lib/numbers';
 import { twoWaysUnderField } from '@/lib/twoways';
 import { Shell, StateCard, Sender, Icon, useMedia, bringIntoView } from '@/components/sign/parts';
@@ -338,7 +338,15 @@ export default function SignPage() {
   // A closed or not-yet-ready document says so straight away, before anyone is asked for an access code.
   // `wantCopy`: someone who signed a document that was closed later asks for their copy, and it is behind an access
   // code that this browser has not been given (or no longer remembers). Then the code is asked for after all.
-  const stage = handedTo ? 'handed' : !data ? (problem ? 'problem' : 'loading') : closed && !(wantCopy && data.locked) ? 'closed' : env?.paused && !iAmDone ? 'paused' : me.status === 'pending' ? 'pending' : data.locked ? 'locked' : iAmDone ? 'done' : data.preview && agreedHere ? 'sign' : !me.consented || (data.own_terms?.each_visit && !agreedHere) ? 'consent' : 'sign';
+  // Most people sign with no consent screen and no box to tick (wording NOTICE_CONSENT_VERSION in src/lib/policy.ts,
+  // the owner's decision of 29 November 2026): the sentence "By signing, you agree ..." stands above the document and
+  // next to Finish, and the agreement is recorded when they act (agreeBySigning). The screen stays where agreeing does
+  // a job of its own: a group that nobody has taken on yet, a delegate, in person, a witness, a step that changes the
+  // document, the account's own consent terms, files to open before Finish and company stamps (both are only counted
+  // after the agreement), and on a server that set NEXT_PUBLIC_SIGN_CONSENT_SCREEN=1.
+  const noticeOnly = !!data && process.env.NEXT_PUBLIC_SIGN_CONSENT_SCREEN !== '1' && ['signer', 'approver', 'viewer', 'cc'].includes(me?.role)
+    && !data.own_terms && !groupNoteId(data) && !delegateNoteId(data) && !(data.supplements?.length) && !ownFields.some((f: any) => f.type === 'stamp');
+  const stage = handedTo ? 'handed' : !data ? (problem ? 'problem' : 'loading') : closed && !(wantCopy && data.locked) ? 'closed' : env?.paused && !iAmDone ? 'paused' : me.status === 'pending' ? 'pending' : data.locked ? 'locked' : iAmDone ? 'done' : data.preview && (agreedHere || noticeOnly) ? 'sign' : (!me.consented && !noticeOnly) || (data.own_terms?.each_visit && !agreedHere) ? 'consent' : 'sign';
   canSave.current = stage === 'sign' && acts && fields.length > 0;
   // The first use of the pages and of Easy reading, for the audit trail and the certificate (sign/readview.ts).
   useEffect(() => {
@@ -643,6 +651,17 @@ export default function SignPage() {
     complete();
   }
 
+  // The agreement of someone who signs with no consent screen (noticeOnly), recorded the first time they act: their
+  // first mark on the page, or Finish. The record names the wording that stood above the document and next to Finish
+  // (NOTICE_CONSENT_VERSION), and says that no box was ticked (consentRecordLines in src/lib/policy.ts).
+  const agreedBySigning = useRef(false);
+  async function agreeBySigning() {
+    if (!noticeOnly || me?.consented || agreedBySigning.current || data?.preview) return;
+    const w = consentWording(env?.sender?.name || 'the sender', consentPart(me.role), NOTICE_CONSENT_VERSION, lang);
+    await api(`${base}/consent`, { body: { version: version.current, wording: w.version, language: w.language, page_language: lang, tz: deviceZone() } });
+    agreedBySigning.current = true;
+  }
+
   async function complete() {
     // A preview signs nothing: Finish says so and the page stays as it is.
     if (data?.preview) return (setOpen(''), toast(PREVIEW_NOTHING));
@@ -657,6 +676,7 @@ export default function SignPage() {
     // What the page does once the server has this person's part, however that became known.
     const landed = (r?: any) => (canSave.current = false, writeKept(token, null, null), writeTypedName(token, null), dropAnswers(token), setFinishPending(false), setOpen(''), tellFrame('signing_complete'), r && setFinished(r));
     try {
+      await agreeBySigning();
       landed(await api(`${base}/complete`, { body: { values, signature_png: sig, initials_png: ini, ...hows.current, version: version.current, inputs: data?.inputs ?? null, tz: deviceZone(), sign_again: true, ...frameBody() } }));
     } catch (e: any) {
       const msg = e?.message || 'Something went wrong on our side.';
@@ -1222,6 +1242,7 @@ export default function SignPage() {
       <MoreButton open={open === 'more'} onOpen={go('more')} className="btn sg-morebtn" />
       <TreeLine trees={env.plants} show={acts && !hasNext} />
       {mainButton(true)}
+      {noticeOnly && !hasNext && <p className="muted small sg-notice-finish" lang={consentWording(sender.name, consentPart(me.role), NOTICE_CONSENT_VERSION, lang).language}>{consentWording(sender.name, consentPart(me.role), NOTICE_CONSENT_VERSION, lang).agree}</p>}
     </>
   );
   // A preview keeps what is typed in this tab only: it never says Saved (src/server/preview.ts).
@@ -1436,6 +1457,7 @@ export default function SignPage() {
             button that does nothing is never the only sign of it. */}
         {!allShown && !hasNext && <> The document is still loading: you can {acts ? 'finish' : me.role === 'approver' ? 'approve' : 'confirm'} as soon as its pages are on your screen. If they do not appear, reload this page.</>}
       </p>
+      {noticeOnly && !iAmDone && <SignNotice sender={sender.name} role={me.role} lang={lang} />}
       {laterNote}
       {paperNote}
       {/* The view, the size of the pages and Download are in the toolbar's More (sign/More.tsx), and Questions and
@@ -1502,6 +1524,9 @@ export default function SignPage() {
             else setIni(png);
             // Made, or looked at and confirmed, in this tab: from here on a tap puts it on a field directly.
             setSeen((s) => ({ ...s, [adopt.kind]: true }));
+            // Their first mark on the page is when they agree, with the sentence above the document (noticeOnly).
+            // Should it not get through now, Finish records it before anything is signed.
+            agreeBySigning().catch(() => {});
             if (adopt.field) set(adopt.field, '1');
             setAdopt(null);
           }} />
@@ -1527,5 +1552,18 @@ export default function SignPage() {
           }} />
       )}
     </Shell>
+  );
+}
+
+// "By signing, you agree to sign this document electronically.", with "How electronic signing works" one tap away:
+// what the consent screen said, for someone who signs with no screen and no box to tick (noticeOnly). The same
+// sentence stands under Finish. Its version is what agreeBySigning sends, so the record names these words.
+function SignNotice({ sender, role, lang }: { sender: string; role: string; lang: string }) {
+  const w = consentWording(sender, consentPart(role), NOTICE_CONSENT_VERSION, lang);
+  return (
+    <div className="sg-notice" lang={w.language}>
+      <p className="muted small">{w.agree}{consentNote(lang, w.note) ? <> {consentNote(lang, w.note)}</> : null}</p>
+      <ConsentDetails wording={w} />
+    </div>
   );
 }

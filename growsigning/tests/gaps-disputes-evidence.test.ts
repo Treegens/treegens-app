@@ -5,6 +5,7 @@ import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { boot, Client, signUp, simple, signAll, mailTo, tokenFor, type Server } from './helpers.ts';
+import { personalKey } from '../src/server/personallink.ts';
 import { MATCH_MEANS, NO_MATCH_CAUSES, CHAIN_TRUTH } from '../src/lib/evidence.ts';
 import { sha256 } from '../src/server/util.ts';
 
@@ -572,10 +573,13 @@ test('G: the evidence pack holds the signed PDF, the certificate alone, the trai
   const tok = tokenFor(e.id, 'pack-signer@disputes.example');
   const code = codeOf(e.id, 'pack-signer@disputes.example');
   const all = mails.map((n) => zip[n].toString()).join('\n');
-  assert.ok(stored.some((s: any) => s.html.includes(tok)), 'the stored emails do hold the link');
+  // The invitation's link is the readable one, growsigning.com/<name>/<key>: the key is what opens the document.
+  const key = personalKey(tok);
+  assert.ok(stored.some((s: any) => s.html.includes(tok) || s.html.includes(`/${key}`)), 'the stored emails do hold the link');
   assert.ok(!all.includes(tok), 'the copies do not');
+  assert.ok(!all.includes(`/${key}`), 'nor the key of the readable link');
   assert.ok(!all.includes(code) && !all.includes(code.replace(/(.{4})(?=.)/g, '$1-')), 'nor the security code');
-  assert.match(all, /\/sign\/\[link removed\]/);
+  assert.match(all, /\/(sign|[a-z0-9-]+)\/\[link removed\]/);
 
   const consent = zip['consent.txt'].toString();
   assert.match(consent, /Sam Signer <pack-signer@disputes\.example>/);

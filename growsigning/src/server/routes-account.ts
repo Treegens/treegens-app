@@ -52,7 +52,7 @@ import { directoryManaged, invitesAllowed } from './scim.ts';
 import { seal } from './colcrypt.ts';
 import { membersMayStamp } from './switches.ts';
 // No + in the address of a new login, one login per mailbox, and a phone number (signuprules.ts).
-import { refusePlus, newAddressOk, emailKeyOf, readPhone, phoneFree, savePhone, phoneState, phoneRequired, phoneBeforeSend } from './signuprules.ts';
+import { refusePlus, newAddressOk, emailKeyOf, readPhone, phoneFree, savePhone, phoneState, phoneBeforeSend } from './signuprules.ts';
 import { PLUS_INVITE_REFUSAL, PLUS_INVITED_REFUSAL, ODD_EMAIL_REFUSAL, plusInEmail, oddEmail } from '../lib/signup.ts';
 import './routes-signuprules.ts';
 
@@ -155,8 +155,9 @@ route('POST', '/auth/signup', async (c) => {
   refusePlus(email);
   // An organisation that signs everyone at its domain in through its own service: the login is made there (orgsso.ts).
   signupAllowed(email);
-  // The phone number: asked for on the form, read for the country chosen there, and not another login's.
-  const phone = phoneRequired() || str(b.phone, 40).trim() ? readPhone(b) : null;
+  // The phone number: no longer asked for on the form (it is asked after the first document, signuprules.ts). One
+  // that is sent anyway is read for the country chosen there, and must not be another login's.
+  const phone = str(b.phone, 40).trim() ? readPhone(b) : null;
   // Long enough for the team being joined, and not a password from a leak (secpolicy.ts, pwned.ts).
   await newPasswordOk(password, { accounts: [inviteAccount(b.invite)] });
   if (get('SELECT id FROM users WHERE email=?', email)) throw bad(b.invite ? 'You already have a GrowSigning login with this address. Sign in with it and the invitation is accepted.' : 'An account with this email already exists. Sign in instead.', 409);
@@ -189,7 +190,7 @@ export async function createLogin(c: Ctx, p: { name: string; email: string; pass
   let accountId = invite?.account_id;
   const t = now();
   tx(() => {
-    run('INSERT INTO users (id, email, name, password_hash, email_verified, verify_token, created_at, email_key, phone_rule) VALUES (?,?,?,?,?,?,?,?,?)', uid, p.email, p.name, p.passwordHash, invite || p.verified ? 1 : 0, token(), t, emailKeyOf(p.email), p.org ? 2 : 1);
+    run('INSERT INTO users (id, email, name, password_hash, email_verified, verify_token, created_at, email_key, phone_rule) VALUES (?,?,?,?,?,?,?,?,?)', uid, p.email, p.name, p.passwordHash, invite || p.verified ? 1 : 0, token(), t, emailKeyOf(p.email), p.org ? 2 : 3);
     // A login made with Google or Microsoft has no number yet: it gives one on the "One more thing" screen.
     if (p.phone) savePhone(uid, p.phone);
     if (invite) join(invite, uid, t, c);

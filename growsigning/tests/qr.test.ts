@@ -13,7 +13,7 @@ import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
-import { boot, Client, signUp, simple, draft, tokenFor, PNG, type Server } from './helpers.ts';
+import { tokenOfLink, boot, Client, signUp, simple, draft, tokenFor, PNG, type Server } from './helpers.ts';
 import { qrEncode, qrSvg, qrCapacity, qrSize, qrAlignment, qrPenalty, QrTooLong, QR_MAX_BYTES, QR_QUIET, type Qr } from '../src/lib/qr.ts';
 import * as words from '../src/lib/qrlink.ts';
 import { qrForLink, qrReach, QR_LINK_MAX, QR_SHOW_SECONDS, personScanLine, personCodeWarning, afterScanLine, hiddenLine, formCodeWarning, qrFileName, FORM_SCAN_LINE, FORM_LINK_LINE, FORM_PAUSED_LINE, OWN_PHONE_LINE, SCAN_TROUBLE } from '../src/lib/qrlink.ts';
@@ -673,7 +673,8 @@ test('a personal code is the signing link: it opens for whoever scans it, is on 
   // "Show QR code" asks for the link the same way "Copy link" does.
   const got = await sender.post(`/envelopes/${e.id}/recipient-view`, { recipient_id: rid('ada@example.com') });
   assert.equal(got.status, 200);
-  assert.equal(got.data.url, `http://test.local/sign/${tokenFor(e.id, 'ada@example.com')}`);
+  assert.equal(await tokenOfLink(got.data.url), tokenFor(e.id, 'ada@example.com'));
+  assert.match(got.data.url, /^http:\/\/test\.local\/side-by-side(-\d+)?\/[a-z2-9]{8}$/, 'the readable link');
   const made = qrForLink(got.data.url);
   assert.ok(made.ok);
   assert.ok(made.qr.version <= 6, 'a signing link makes a code coarse enough to scan off a screen');
@@ -684,7 +685,7 @@ test('a personal code is the signing link: it opens for whoever scans it, is on 
   assert.deepEqual(issued(), ['Ada Signer <ada@example.com>']);
 
   // Whoever scans it has the document open as that person. That is why the dialog says to show it to them only.
-  const token = new URL(scanned).pathname.replace('/sign/', '');
+  const token = await tokenOfLink(scanned);
   const phone = new Client();
   const view = await phone.get(`/sign/${token}`);
   assert.equal(view.status, 200);
@@ -703,9 +704,9 @@ test('a personal code is the signing link: it opens for whoever scans it, is on 
   assert.notEqual(fresh.data.url, got.data.url);
   // Voiding ends it for everyone.
   assert.equal((await sender.post(`/envelopes/${e.id}/void`, { reason: 'Wrong version' })).status, 200);
-  const after = await new Client().get(`/sign/${new URL(fresh.data.url).pathname.replace('/sign/', '')}`);
+  const after = await new Client().get(`/sign/${await tokenOfLink(fresh.data.url)}`);
   assert.equal(after.data.envelope.status, 'voided', 'a code that is scanned later shows that the envelope was voided');
-  const late = await new Client().post(`/sign/${new URL(fresh.data.url).pathname.replace('/sign/', '')}/complete`, { values: {}, signature_png: PNG });
+  const late = await new Client().post(`/sign/${await tokenOfLink(fresh.data.url)}/complete`, { values: {}, signature_png: PNG });
   assert.ok(late.status >= 400, `and nothing can be signed from it: ${late.status}`);
   assert.equal(db.get('SELECT status FROM envelopes WHERE id=?', e.id).status, 'voided');
 });

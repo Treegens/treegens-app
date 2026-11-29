@@ -153,6 +153,17 @@ export async function upload(c: Client, pages = 2) {
 }
 
 export const tokenFor = (envelopeId: string, email: string) => server.db.get('SELECT token FROM recipients WHERE envelope_id=? AND email=?', envelopeId, email).token;
+/**
+ * The signing token behind a link we hand out: /sign/<token>, or a person's own readable link /<name>/<key>
+ * (src/server/personallink.ts), which opens the same page. null for a link that opens nothing.
+ */
+export async function tokenOfLink(url: string): Promise<string | null> {
+  const path = new URL(url, 'http://test.local').pathname;
+  if (path.startsWith('/sign/')) return path.slice('/sign/'.length);
+  const [name, key] = path.slice(1).split('/');
+  const { tokenOfPersonalLink } = await import('../src/server/personallink.ts');
+  return name && key ? tokenOfPersonalLink(name, key) : null;
+}
 export const mailTo = (email: string) => server.db.all('SELECT subject, html, link FROM emails WHERE to_email=? ORDER BY id', email);
 
 // Two signers in order (the second behind an access code) and someone who gets a copy.

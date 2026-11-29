@@ -25,6 +25,8 @@ import { abuseSuspendAfter, newAccountDailyRecipients, unpaidDailyRecipients, po
 import { PAID_TRUST_DAYS, paidTrustText, TEAM_INVITES_PER_DAY, expiryMoment } from '../lib/policy.ts';
 import { isDeploymentBilling } from '../lib/billingmode.ts';
 import { posesAs, lureIn } from './fakenotice.ts';
+import { personalUrlOf } from './personallink.ts';
+import { reserveEnvelopeName } from './sharelinks.ts';
 import { saveChecks, copyCheck, assertChecks, checkBits, alsoText, textWaiting, passCheckOn, withCheckLines, publicCheck } from './signercode.ts';
 // The signing link also by WhatsApp, for someone who agreed to it (src/server/whatsapp.ts).
 import { saveWhatsApp, assertWhatsApp, alsoWhatsApp, waCompleted } from './whatsapp.ts';
@@ -1343,6 +1345,12 @@ function brandOf(accountId: string) {
 }
 export const senderOf = (e: any) => get('SELECT id, name, email, email_verified, notify FROM users WHERE id=?', e.sender_id);
 export const signUrl = (r: any) => `${baseUrl()}/sign/${r.token}`;
+/**
+ * The link a person is handed: growsigning.com/<name>/<key>, which opens the same page as signUrl, when the envelope
+ * has a name (personallink.ts), else signUrl. Used in the emails to the person and where a sender copies a link.
+ * Texts, WhatsApp, group members and frames keep signUrl: their checks read the /sign/ address in what was sent.
+ */
+export const inviteUrl = (r: any) => personalUrlOf(r) || signUrl(r);
 
 // Which emails a sender wants about their own envelopes. Quiet by default: one email when it is all done.
 const NOTIFY_DEFAULTS = { viewed: false, signed: false, completed: true, problems: true };
@@ -1443,6 +1451,9 @@ export async function sendEnvelope(envelopeId: string, actor: Actor, o: { anyway
     // A copy of the draft that is still open in another tab is older than the envelope that went out.
     newerVersion(e.id, actor, 'sent this envelope');
   });
+  // The name in each person's own link, growsigning.com/<name>/<key>, made from the title (sharelinks.ts). Given
+  // before the first invitation is written, so every email carries it. Without one the links are /sign/<token>.
+  reserveEnvelopeName({ ...e, subject: e.subject || `Please sign: ${e.documents[0].name}` });
   fireWebhooks(e.account_id, 'envelope.sent', e.id);
   // The sender signs right away in the tab they are in: their own invitation is held back (signnow.ts).
   if (o.signNow) holdInvite(o.signNow);
@@ -1542,7 +1553,7 @@ export async function notifyRecipient(e: any, r: any, kind: Notice = 'new'): Pro
   const brand = brandOf(e.account_id);
   // Someone whose language is not English gets our words in theirs (lang-mail, requestmail.ts); English is below.
   const L = mailLocale(r);
-  const own = translatable(L, r, e.last_change) ? requestMail(L, { kind, role: r.role, name: r.name, sender, subject: e.subject, message: e.message, note: r.note, accessCode: !!r.access_code, shared, done, complete: e.status === 'completed', deadline: deadline ? e.expires_at : '', tz: zoneForEmail(e, r), zoneKnown: !!validZone(r.tz), before, changer: kind === 'again' ? changer : kind === 'updated' ? e.changed_by_editor || null : null, cosigner: kind === 'again' && cosignerChanged(e.id, r.id), ready: kind === 'reminder' && fieldProgress(e, r).ready && !waitsForPayment(r), trees: kind === 'new' && showsTrees(e.account_id) ? treesInInvite(r) : 0, url: signUrl(r) }) : null;
+  const own = translatable(L, r, e.last_change) ? requestMail(L, { kind, role: r.role, name: r.name, sender, subject: e.subject, message: e.message, note: r.note, accessCode: !!r.access_code, shared, done, complete: e.status === 'completed', deadline: deadline ? e.expires_at : '', tz: zoneForEmail(e, r), zoneKnown: !!validZone(r.tz), before, changer: kind === 'again' ? changer : kind === 'updated' ? e.changed_by_editor || null : null, cosigner: kind === 'again' && cosignerChanged(e.id, r.id), ready: kind === 'reminder' && fieldProgress(e, r).ready && !waitsForPayment(r), trees: kind === 'new' && showsTrees(e.account_id) ? treesInInvite(r) : 0, url: inviteUrl(r) }) : null;
   const mailed = await sendMail({
     to,
     subject: `${NOTICE_PREFIX[kind]}${e.subject}`,
@@ -1586,7 +1597,7 @@ export async function notifyRecipient(e: any, r: any, kind: Notice = 'new'): Pro
       ...(r.access_code ? [`You will need an access code to open it. ${sender.name} will give it to you separately. It is not in this email.`] : []),
       `Reply to this email to reach ${sender.name} (${sender.email}).`,
     ],
-    cta: { label: done ? (e.status === 'completed' ? 'View completed document' : 'View document') : r.role === 'cc' ? 'View document' : r.role === 'viewer' ? 'View document' : isStepRole(r.role) ? STEP_MAIL[r.role].button : `${r.role === 'approver' ? 'Review and approve' : r.role === 'witness' ? 'Open and witness' : 'Review and sign'}${kind === 'again' ? ' again' : ''}`, url: signUrl(r) },
+    cta: { label: done ? (e.status === 'completed' ? 'View completed document' : 'View document') : r.role === 'cc' ? 'View document' : r.role === 'viewer' ? 'View document' : isStepRole(r.role) ? STEP_MAIL[r.role].button : `${r.role === 'approver' ? 'Review and approve' : r.role === 'witness' ? 'Open and witness' : 'Review and sign'}${kind === 'again' ? ' again' : ''}`, url: inviteUrl(r) },
     envelopeId: e.id,
     recipientId: r.id,
     // An email that asks this person to do something is not delivered late once they have done it: see tooLate in
@@ -1599,7 +1610,7 @@ export async function notifyRecipient(e: any, r: any, kind: Notice = 'new'): Pro
     // Someone who cannot open the page where they are is told to ask the sender for a PDF. Not on the email for an
     // in-person signing: that one goes to the sender, who would be asking themselves.
     askForPdf: r.role === 'inperson' ? undefined : sender.name,
-    footnote: [deadline && kind !== 'expiring' ? `Open until ${deadline}.${validZone(r.tz) ? '' : ' The signing page shows your own time.'}` : '', kind === 'reminder' ? `Too many reminders? Stop them for this document: ${signUrl(r)}?mute=1` : ''].filter(Boolean).join(' ') || undefined,
+    footnote: [deadline && kind !== 'expiring' ? `Open until ${deadline}.${validZone(r.tz) ? '' : ' The signing page shows your own time.'}` : '', kind === 'reminder' ? `Too many reminders? Stop them for this document: ${inviteUrl(r)}?mute=1` : ''].filter(Boolean).join(' ') || undefined,
     ...(own ? { ...own, locale: L } : {}),
   });
   // The same news by text message, for a recipient the sender chose that for: see alsoText in signercode.ts.
@@ -1816,7 +1827,7 @@ async function completeEnvelope(e: any) {
     const shared = fresh.recipients.some((x: any) => x.id !== r.id && sameEmail(x.email, r.email));
     // Someone shown only some of the files gets their own copy, with its own fingerprint (visibility.ts).
     const own = await ownMail(fresh, r, { lines, plain, attachments, copy }, (k, sha) => fingerprintLines({ ...fresh, final_sha256: sha }, k), finishPdf, (x) => buildPdf(x, true), loadEnvelope);
-    noteCopyMailed(e, r, own.copy, await sendMail({ to: r.email, recipientId: r.id, subject: `Completed: ${forPerson(fresh, r.id).subject}`, heading: `${shared ? `For ${r.name}: ` : ''}Your document is complete`, lines: [...(shared ? [`More than one person on this document uses this email address. This link is for ${r.name} only.`] : []), ...own.lines, `Keep this email. The link below keeps working for as long as ${sender?.name || 'the sender'} keeps their GrowSigning account, and the PDF is attached when it is small enough to send. Lost it later? Any time, ${baseUrl()}/help can send your documents to this address again.`], cta: { label: 'View completed document', url: signUrl(r) }, envelopeId: e.id, brand, attachments: own.attachments, replyTo: sender?.email, fromName: sender?.name, code: r.check_code }));
+    noteCopyMailed(e, r, own.copy, await sendMail({ to: r.email, recipientId: r.id, subject: `Completed: ${forPerson(fresh, r.id).subject}`, heading: `${shared ? `For ${r.name}: ` : ''}Your document is complete`, lines: [...(shared ? [`More than one person on this document uses this email address. This link is for ${r.name} only.`] : []), ...own.lines, `Keep this email. The link below keeps working for as long as ${sender?.name || 'the sender'} keeps their GrowSigning account, and the PDF is attached when it is small enough to send. Lost it later? Any time, ${baseUrl()}/help can send your documents to this address again.`], cta: { label: 'View completed document', url: inviteUrl(r) }, envelopeId: e.id, brand, attachments: own.attachments, replyTo: sender?.email, fromName: sender?.name, code: r.check_code }));
     await waCompleted(e, r);
   }
   if (sender && !sent.has(sender.email.toLowerCase()) && notifyPrefs(sender).completed)
@@ -2029,7 +2040,7 @@ export async function formVisitorsReady(): Promise<number> {
     run('UPDATE recipients SET form_ready_at=? WHERE id=?', now(), r.id);
     await sendMail({ to: r.email, subject: `You can finish "${r.subject}" now`, heading: 'The form can take your signature now',
       lines: [`Earlier the form "${r.subject}" could not take your signature. It can now. Everything you filled in is still there: open the link below and press Finish.${r.expires_at ? ` It stays open until ${momentForEmail(r.expires_at, r.tz)}.` : ''}`],
-      cta: { label: 'Finish the form', url: signUrl(r) }, envelopeId: r.envelope_id, recipientId: r.id });
+      cta: { label: 'Finish the form', url: inviteUrl(r) }, envelopeId: r.envelope_id, recipientId: r.id });
     audit(r.envelope_id, { name: 'System' }, 'Visitor told the form can take their signature', `${r.name} <${r.email}> was emailed that the form can take their signature again.`);
     told++;
   }

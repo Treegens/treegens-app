@@ -300,6 +300,18 @@ const NO_2026_11_23: Record<ConsentPart, (sender: string) => string> = {
 // decline. An approver is told they can decline, which the wordings before did not say.
 export const CONSENT_VERSION = '2026-11-23';
 /**
+ * 2026-11-29 (the owner's decision: "no need to click a button if this is the right way to sign for them, that's in
+ * terms and conditions"): no consent screen and no box to tick for a person who simply signs through their own link.
+ * The sentence stands above the document and next to Finish ("By signing, you agree ..."), with the same parts one tap
+ * away, and the agreement is recorded at the moment they act: when they first put their mark on the page or press
+ * Finish, whichever is first. CONSENT_VERSION is still the wording of the consent screen, which stays where it does a
+ * job of its own: a signing group (agreeing takes the document on), a delegate, an in-person signing, an account with
+ * consent terms of its own, and SIGN_CONSENT_SCREEN=1.
+ */
+export const NOTICE_CONSENT_VERSION = '2026-11-29';
+/** Whether a wording is the notice by Finish, agreed to by signing, with no box ticked. */
+export const isNoticeConsent = (version: unknown): boolean => version === NOTICE_CONSENT_VERSION;
+/**
  * The wording the signing screen showed before versions were recorded (until 20 November 2026). Its audit lines
  * name no version, only the person, so an evidence pack prints this one for them and says how it knows. It is
  * kept word for word because it is what those people saw, and it is never shown to anyone again: it says a thing
@@ -334,6 +346,26 @@ const CONSENT_WORDINGS: Record<string, Record<string, (sender: string, signs: bo
       : `You can download a copy now or later. You do not have to agree: ask ${sender} for a paper copy instead.`,
     agree: 'I agree to use electronic records and signatures.',
   }) },
+  [NOTICE_CONSENT_VERSION]: { en: (sender, signs, part) => ({
+    legal: '',
+    practical: '',
+    agree: part === 'approver' ? 'By approving, you agree to do this electronically.'
+      : part === 'step' ? 'By continuing, you agree to do this electronically.'
+      : signs ? 'By signing, you agree to sign this document electronically.' : 'By continuing, you agree to review this document electronically.',
+    more: 'How electronic signing works',
+    details: [
+      { h: 'What this is', lines: signs
+        ? ['This is a simple electronic signature: your name or mark on the page.', 'By signing, you accept this electronic method as a valid way for you and the other parties to sign this document.']
+        : ['What you do here is recorded electronically, not on paper.'] },
+      { h: 'What is recorded', lines: ['We record the time, your IP address and each step you take. An IP address is the internet address of your connection.', 'The record also says which version of this text you were shown, so it can be checked later.'] },
+      { h: 'When this may not be enough', lines: [
+        'The rules differ by country and by kind of document. Some documents need a handwritten, witnessed, notarised or qualified signature.',
+        `GrowSigning does not know which kind this document is. If you are not sure, ask ${sender} or a lawyer before you ${signs ? 'sign' : 'continue'}.`] },
+      { h: part === 'reader' ? 'A copy, or paper' : 'A copy, paper, or saying no', lines: [
+        'You can download or print a copy now, and later from this same link.',
+        NO_2026_11_23[part](sender)] },
+    ],
+  }) },
   '2026-11-23': { en: (sender, signs, part) => ({
     legal: '',
     practical: '',
@@ -355,6 +387,7 @@ const CONSENT_WORDINGS: Record<string, Record<string, (sender: string, signs: bo
 };
 /** Every wording ever shown, newest first, with the day it was first shown: /help prints them all, because an audit line names one. */
 export const CONSENT_HISTORY: { version: string; from: string }[] = [
+  { version: NOTICE_CONSENT_VERSION, from: '29 November 2026' },
   { version: '2026-11-23', from: '23 November 2026' },
   { version: '2026-11-21', from: '21 November 2026' },
   { version: '2026-11-20', from: '20 November 2026' },
@@ -386,7 +419,9 @@ export const consentDetailLines = (w: Pick<ConsentWording, 'details'>): string[]
  */
 export const consentRecordLines = (w: ConsentWording): string[] => !consentIsShort(w)
   ? [w.legal, '', w.practical, '', `"${w.agree}"`]
-  : ['On the screen, next to the box they ticked:', '', `"${w.agree}"`, '', `One tap away on the same screen, under the link "${w.more}" (the record does not say whether they opened it):`, '', ...consentDetailLines(w)];
+  : isNoticeConsent(w.version)
+    ? ['On the signing page, above the document and next to Finish, with no box to tick. They agreed by signing (the record says when):', '', `"${w.agree}"`, '', `One tap away on the same page, under the link "${w.more}" (the record does not say whether they opened it):`, '', ...consentDetailLines(w)]
+    : ['On the screen, next to the box they ticked:', '', `"${w.agree}"`, '', `One tap away on the same screen, under the link "${w.more}" (the record does not say whether they opened it):`, '', ...consentDetailLines(w)];
 /** The whole wording as one paragraph of plain text: the helper's notes and anyone who wants to translate it. */
 export const consentPlain = (w: ConsentWording): string => !consentIsShort(w)
   ? `${w.legal} ${w.practical} ${w.agree}`

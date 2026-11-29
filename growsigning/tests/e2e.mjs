@@ -8,6 +8,8 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 const { chromium, devices } = createRequire(import.meta.url)('playwright');
 import { PDFDocument, StandardFonts } from 'pdf-lib';
+// A signing link in an email: /sign/<token>, or a person's own readable link /<document-name>/<key>.
+const isSigningLink = (l) => /\/sign\/|^https?:\/\/[^/]+\/[a-z0-9-]{3,60}\/[a-hjkmnp-z2-9]{8}(\?|$)/.test(l || '');
 
 const PORT = 3411;
 const BASE = `http://localhost:${PORT}`;
@@ -161,7 +163,7 @@ try {
 
   let signLink;
   await section('the invitation says who sent it and carries a security code that checks out', async () => {
-    const m = await mailFor('ada@example.org', (x) => x.link?.includes('/sign/'));
+    const m = await mailFor('ada@example.org', (x) => isSigningLink(x.link));
     assert.ok(m, 'signer got an email');
     signLink = m.link;
     const html = await mailHtml(m.id);
@@ -200,9 +202,11 @@ try {
     sp.setDefaultTimeout(15000);
     sp.on('pageerror', (e) => errors.push('signer: ' + e));
     await sp.goto(signLink);
-    await sp.getByText('Jimi Sender').first().waitFor();
-    await sp.getByText(/I agree to use electronic records/).click();
-    await sp.getByRole('button', { name: 'Continue' }).click();
+    // The link opens the document itself: no consent screen and no box to tick, only the sentence above the pages
+    // (wording 2026-11-29, src/lib/policy.ts). The readable link went on to /sign/<token>.
+    await sp.waitForURL('**/sign/**');
+    await sp.getByText(/By signing, you agree to sign this document electronically/).first().waitFor();
+    assert.equal(await sp.getByRole('checkbox').count(), 0, 'nothing to tick before signing');
     await sp.locator('.pdfpage canvas').first().waitFor();
     assert.equal(await sp.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), true, 'no sideways scroll on a phone');
     await shot(sp, '08-sign-mobile');
@@ -266,14 +270,14 @@ try {
     const file = (await asSender(`/envelopes/${envId}`)).data.envelope.documents[0].file_id;
     const made = await asSender('/envelopes', { subject: 'Second agreement', send: true, documents: [{ id: 'd', file_id: file }], recipients: [{ id: 'r', role: 'signer', name: 'Ben Partner', email: 'ben@example.org' }], fields: [{ document_id: 'd', recipient_id: 'r', type: 'signature', page: 1, x: 0.2, y: 0.2, w: 0.25, h: 0.06 }] });
     assert.equal(made.status, 200, JSON.stringify(made.data));
-    const old = (await mailFor('ben@example.org', (m) => m.link?.includes('/sign/'))).link;
+    const old = (await mailFor('ben@example.org', (m) => isSigningLink(m.link))).link;
     const rid = made.data.envelope.recipients[0].id;
     await asSender(`/envelopes/${made.data.envelope.id}/correct`, { recipient_id: rid, name: 'Ben Partner', email: 'ben.partner@example.org' });
     await p.goto(old);
     await p.getByText(/replaced by a newer one/i).first().waitFor();
     await p.getByRole('button', { name: /Email me the current link/ }).click();
     await p.getByText(/sent|on its way/i).first().waitFor();
-    assert.ok(await mailFor('ben.partner@example.org', (m) => m.link?.includes('/sign/')));
+    assert.ok(await mailFor('ben.partner@example.org', (m) => isSigningLink(m.link)));
     await shot(p, '14-replaced-link', true);
     await p.close();
   });
@@ -319,7 +323,7 @@ try {
     await walk.getByLabel(/Your email/).fill('walt@example.org');
     await walk.getByRole('button', { name: 'Continue to sign' }).click();
     await walk.waitForURL('**/sign/**');
-    await walk.getByText(/I agree to use electronic records/).waitFor();
+    await walk.getByText(/By signing, you agree to sign this document electronically/).first().waitFor();
     await walk.close();
 
     const tpl = (await asSender('/envelopes?kind=template')).data.envelopes[0];

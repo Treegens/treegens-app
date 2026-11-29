@@ -4,7 +4,7 @@
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { PDFDocument } from 'pdf-lib';
-import { boot, Client, PNG, draft, simple, upload, tokenFor, signUp, signAll, mailTo, type Server } from './helpers.ts';
+import { tokenOfLink, boot, Client, PNG, draft, simple, upload, tokenFor, signUp, signAll, mailTo, type Server } from './helpers.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -183,7 +183,7 @@ test('once someone has signed, nothing printed on the pages changes unless the s
   assert.match(mail.html, /Jo Sender changed this document after you signed it/);
   assert.match(mail.html, /look at the document again and sign again/);
   assert.match(mail.html, /The price is changed to 1 dollar/, 'the email says what changed');
-  assert.equal(tokenFor(e0.id, 'ada@example.com'), mail.link.split('/sign/')[1], 'she keeps the link she had');
+  assert.equal(tokenFor(e0.id, 'ada@example.com'), await tokenOfLink(mail.link), 'she keeps the link she had');
 
   // The record says exactly what happened, and the first signature is kept.
   const corrected = (await audits(e0.id, 'Envelope corrected')).at(-1)!;

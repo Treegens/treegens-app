@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
-import { boot, signUp, simple, samplePdf, upload, mailTo, tokenFor, Client, PNG, type Server } from './helpers.ts';
+import { boot, signUp, simple, samplePdf, upload, mailTo, tokenFor, tokenOfLink, Client, PNG, type Server } from './helpers.ts';
 import { whyNotShown, VIEW_FAILED } from '../src/components/viewFailure.ts';
 import { stackedFields, STACK_SHARE } from '../src/lib/stacked.ts';
 import { CANNOT_REACH, sameFieldAgain } from '../src/components/sign/stuck.ts';
@@ -113,12 +113,15 @@ test('the link in the email opens the signing page by itself: no account, no app
   assert.ok(mail?.link, 'the email has a signing link');
   const url = new URL(mail.link);
   assert.equal(url.origin, process.env.APP_URL, 'it goes straight to this site, not through a tracker or an app store');
-  assert.equal(url.pathname, `/sign/${tokenFor(e.id, 'phone@example.com')}`);
+  // The readable link, growsigning.com/<name>/<key>: the document's name and a key that stands for this person's token.
+  assert.match(url.pathname, /^\/simple-agreement(-\d+)?\/[a-z2-9]{8}$/);
+  assert.equal(await tokenOfLink(mail.link), tokenFor(e.id, 'phone@example.com'));
   assert.ok(!/apps\.apple|play\.google|download the app|install/i.test(mail.html), 'the email asks for no app');
   // A browser that has never seen this site: no cookie, no login. The link alone opens the document.
   const phone = new Client();
   phone.ip = ip();
-  const r = await phone.get(url.pathname);
+  // The readable address sends the browser on to /sign/<token> (src/app/[name]/[key]/page.tsx); the page then asks for this.
+  const r = await phone.get(`/sign/${await tokenOfLink(mail.link)}`);
   assert.equal(r.status, 200, JSON.stringify(r.data));
   assert.equal(r.data.envelope.subject, 'Simple agreement');
   assert.equal(r.data.recipient.email, 'phone@example.com');

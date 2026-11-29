@@ -1122,6 +1122,9 @@ CREATE TABLE IF NOT EXISTS referral_devices (
 // Columns added after the first release. CREATE TABLE IF NOT EXISTS never alters an existing table, so each
 // one is added here if it is missing. Only ever append to this list.
 const COLUMNS: [table: string, column: string, definition: string][] = [
+  // 'send': a name given to an envelope when it was sent, for its people's own links (growsigning.com/<name>/<key>,
+  // src/server/personallink.ts), and never switched on as a share link by its sender (src/server/sharelinks.ts).
+  ['share_links', 'made_by', 'TEXT'],
   // How far the page turns a stamp's picture when it prints it, in degrees (src/lib/stamps.ts stampTurn). 0 for a
   // picture made with its tilt drawn in.
   ['stamps', 'turn', 'REAL NOT NULL DEFAULT 0'],
@@ -1925,7 +1928,8 @@ const COLUMNS: [table: string, column: string, definition: string][] = [
   // The rules for making an account (src/server/signuprules.ts; the number itself is users.phone above). email_key:
   // the mailbox of the address, so one person has one login whatever the spelling. phone_key: a keyed fingerprint of
   // the number, for "is this number taken". phone_rule: NULL a login from before the rule (asked once, may wait),
-  // 1 a login made since (asked before the app opens), 2 a login an organisation made (never asked). phone_asked_at:
+  // 1 a login made since (asked before the app opens), 2 a login an organisation made (never asked), 3 a login made
+  // since 29 November 2026 (asked once its first document has gone out). phone_asked_at:
   // when a login from before the rule said "Not now". phone_verified_at: when the number was checked by a code, only
   // where the server sends text messages. phone_code: the code that is out, as a fingerprint, with its end and tries.
   ['users', 'email_key', 'TEXT'],

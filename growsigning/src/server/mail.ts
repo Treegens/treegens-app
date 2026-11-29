@@ -1,4 +1,5 @@
 import { run, get, all, saveBlob, readBlob } from './db.ts';
+import { tokenOfPersonalLink } from './personallink.ts';
 import { esc, now, baseUrl, fmtCode, sha256, token, HttpError } from './util.ts';
 import { PRICING } from '../lib/impact.ts';
 import { cannotOpenLine } from '../lib/policy.ts';
@@ -314,6 +315,16 @@ export async function deliverQueued(id: number | bigint): Promise<MailStatus | n
   return deliver(id);
 }
 
+// The token behind a readable personal link, or undefined for any other address.
+function tokenOfLinkIn(link: unknown): string | undefined {
+  try {
+    const [name, key, more] = new URL(String(link || '')).pathname.slice(1).split('/');
+    return name && key && more === undefined ? tokenOfPersonalLink(name, key) ?? undefined : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 // Why an email that is waiting for another try must not go out any more, or null when it may. `quiet` is for an email
 // that something newer has made pointless: nobody needs to hear that it was dropped.
 function tooLate(row: any): { why: string; quiet: boolean } | null {
@@ -324,7 +335,8 @@ function tooLate(row: any): { why: string; quiet: boolean } | null {
   // A signing link is only worth sending while it still opens the document. If the address or the person was
   // changed since, a newer email has gone to the right place. If the envelope was voided or ran out of time,
   // everyone was told that instead.
-  const signing = /\/sign\/([\w-]+)/.exec(row.link || '')?.[1];
+  // A person's own readable link (growsigning.com/<name>/<key>, personallink.ts) stands for a token in the same way.
+  const signing = /\/sign\/([\w-]+)/.exec(row.link || '')?.[1] ?? tokenOfLinkIn(row.link);
   // The second half finds the link of a member of a group (src/server/groups.ts), which opens the document for as
   // long as nobody else in the group has taken it on and the member is still in the group.
   if (signing && !['sent', 'completed'].includes(get(`SELECT e.status FROM recipients r JOIN envelopes e ON e.id=r.envelope_id WHERE r.token=?

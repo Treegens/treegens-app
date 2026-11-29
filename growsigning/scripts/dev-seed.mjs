@@ -46,7 +46,9 @@ async function upload(title) {
 }
 
 const outbox = async () => (await api('/dev/outbox')).emails;
-const linkFor = async (to, part = '/sign/') => (await outbox()).find((m) => m.to_email === to && m.link?.includes(part))?.link;
+// A signing link: /sign/<token>, or a person's own readable link /<document-name>/<key> (src/server/personallink.ts).
+const isSigningLink = (l) => /\/sign\/|^https?:\/\/[^/]+\/[a-z0-9-]{3,60}\/[a-hjkmnp-z2-9]{8}(\?|$)/.test(l || '');
+const linkFor = async (to, part) => (await outbox()).find((m) => m.to_email === to && (part ? m.link?.includes(part) : isSigningLink(m.link)))?.link;
 
 // Sign-up asks for a phone number, one per login: a made-up one for the demo sender.
 await api('/auth/signup', { body: { name: 'Demo Sender', email, password, phone: `+4474${String(Date.now()).slice(-8)}` } });
