@@ -145,3 +145,25 @@ describe('netlify.toml for the short pages', () => {
     }
   });
 });
+
+describe('the treely.si names', () => {
+  it('open the same pages as /meet and /pod, and nothing else changes', async () => {
+    const { shortNameOfPath } = await import('../../shared/shortLinks');
+    expect(shortNameOfPath('/jimi')).toBe('meet');
+    expect(shortNameOfPath('/jimi/')).toBe('meet');
+    expect(shortNameOfPath('/ecochampions')).toBe('pod');
+    expect(shortNameOfPath('/ecochampions/x')).toBe('pod');
+    expect(shortNameOfPath('/Jimi')).toBeNull();
+    expect(shortNameOfPath('/constructor')).toBeNull();
+    expect(shortNameOfPath('/meet')).toBe('meet');
+  });
+
+  it('are served the static page of the link they stand for', async () => {
+    const { readFileSync } = await import('node:fs');
+    const toml = readFileSync(new URL('../../netlify.toml', import.meta.url), 'utf8');
+    for (const [from, to] of [['/jimi', '/meet/index.html'], ['/jimi/*', '/meet/index.html'], ['/ecochampions', '/pod/index.html'], ['/ecochampions/*', '/pod/index.html']]) {
+      expect(toml).toContain(`from = "${from}"\n  to = "${to}"\n  status = 200\n  force = true`);
+    }
+  });
+});
+

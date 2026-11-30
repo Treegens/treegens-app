@@ -31,6 +31,32 @@
   to = "/pod/index.html"
   status = 200
 
+# The same pages under the names used on treely.si: treely.si/jimi and treely.si/ecochampions
+# (shared/shortLinks.ts SHORT_LINK_ALIASES). Forced: there is no file at these paths.
+[[redirects]]
+  from = "/jimi"
+  to = "/meet/index.html"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/jimi/*"
+  to = "/meet/index.html"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/ecochampions"
+  to = "/pod/index.html"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/ecochampions/*"
+  to = "/pod/index.html"
+  status = 200
+  force = true
+
 # A hashed file that is not there (an open tab asking for a chunk of an older deploy) is a real 404,
 # never the HTML shell with status 200 handed out as a script. Not forced, so files that exist win.
 [[redirects]]

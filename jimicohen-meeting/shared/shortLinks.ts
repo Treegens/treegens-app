@@ -69,10 +69,18 @@ export function isShortName(value: unknown): value is ShortName {
   return typeof value === 'string' && (SHORT_LINK_NAMES as readonly string[]).includes(value);
 }
 
-/** "/pod", "/pod/", "/pod/x" → "pod". "/meeting/pod", "/pods", "/POD", "/" → null. Case matters, as on jimicohen.com. */
+/**
+ * Other root paths that open the same pages, for another domain on this site (treely.si/jimi and
+ * treely.si/ecochampions). netlify.toml serves each one the static page of the link it stands for.
+ */
+export const SHORT_LINK_ALIASES: Readonly<Record<string, ShortName>> = { jimi: 'meet', ecochampions: 'pod' };
+
+/** "/pod", "/pod/", "/pod/x" → "pod"; "/jimi" → "meet". "/meeting/pod", "/pods", "/POD", "/" → null. Case matters, as on jimicohen.com. */
 export function shortNameOfPath(pathname: string): ShortName | null {
   const m = /^\/([a-z][a-z0-9-]{1,30})(?:\/.*)?$/.exec(typeof pathname === 'string' ? pathname : '');
-  return m && isShortName(m[1]) ? m[1] : null;
+  if (!m) return null;
+  if (isShortName(m[1])) return m[1];
+  return Object.prototype.hasOwnProperty.call(SHORT_LINK_ALIASES, m[1]) ? SHORT_LINK_ALIASES[m[1]] : null;
 }
 
 function originOf(publicBaseUrl: string): string {
