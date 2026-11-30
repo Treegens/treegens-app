@@ -12,7 +12,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Plugin } from 'vite';
-import { PUBLIC_ORIGIN, SHORT_LINKS, SHORT_LINK_NAMES, type ShortName } from '../shared/shortLinks';
+import { PUBLIC_ORIGIN, SHORT_LINKS, SHORT_LINK_ALIASES, SHORT_LINK_NAMES, type ShortName } from '../shared/shortLinks';
 
 export interface ShortHead {
   /** the <title>, escaped */
@@ -113,6 +113,25 @@ export async function writeShortPages(outDir: string): Promise<string[]> {
   return written;
 }
 
+/**
+ * The Netlify `_redirects` lines for the other names of the short pages (treely.si/jimi and
+ * treely.si/ecochampions, SHORT_LINK_ALIASES): each serves the static page of the link it stands for. Pure.
+ */
+export function aliasRedirects(): string {
+  const lines = ['# Written by the build (scripts/shortPages.ts) from SHORT_LINK_ALIASES in shared/shortLinks.ts.'];
+  for (const [alias, name] of Object.entries(SHORT_LINK_ALIASES)) {
+    lines.push(`/${alias}  /${name}/index.html  200!`, `/${alias}/*  /${name}/index.html  200!`);
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+/** Writes <outDir>/../_redirects with the alias lines. Netlify reads it from the top of the published folder. */
+export async function writeAliasRedirects(outDir: string): Promise<string> {
+  const file = path.resolve(outDir, '..', '_redirects');
+  await writeFile(file, aliasRedirects(), 'utf8');
+  return file;
+}
+
 /** The Vite plugin: after the bundle is written, the short pages are written next to it. */
 export function shortPagesPlugin(): Plugin {
   return {
@@ -122,6 +141,7 @@ export function shortPagesPlugin(): Plugin {
       const outDir = options.dir;
       if (!outDir) throw new Error('short pages: the build has no output folder');
       await writeShortPages(outDir);
+      await writeAliasRedirects(outDir);
     },
   };
 }

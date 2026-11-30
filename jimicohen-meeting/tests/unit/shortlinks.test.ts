@@ -159,11 +159,17 @@ describe('the treely.si names', () => {
   });
 
   it('are served the static page of the link they stand for', async () => {
-    const { readFileSync } = await import('node:fs');
-    const toml = readFileSync(new URL('../../netlify.toml', import.meta.url), 'utf8');
-    for (const [from, to] of [['/jimi', '/meet/index.html'], ['/jimi/*', '/meet/index.html'], ['/ecochampions', '/pod/index.html'], ['/ecochampions/*', '/pod/index.html']]) {
-      expect(toml).toContain(`from = "${from}"\n  to = "${to}"\n  status = 200\n  force = true`);
-    }
+    const { aliasRedirects } = await import('../../scripts/shortPages');
+    const rules = aliasRedirects()
+      .split('\n')
+      .filter((l) => l.trim() && !l.startsWith('#'))
+      .map((l) => l.trim().split(/\s+/));
+    expect(rules).toEqual([
+      ['/jimi', '/meet/index.html', '200!'],
+      ['/jimi/*', '/meet/index.html', '200!'],
+      ['/ecochampions', '/pod/index.html', '200!'],
+      ['/ecochampions/*', '/pod/index.html', '200!'],
+    ]);
   });
 });
 
