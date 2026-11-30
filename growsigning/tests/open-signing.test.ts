@@ -8,7 +8,7 @@
 //   - The help page answers "Yes" to Word files only where LibreOffice is really installed.
 //   - A time-stamp service that hung is left alone for ten minutes, so signers who finish later do not wait for it,
 //     and signers who finish at the same moment wait together, never longer than the first.
-import { test, before } from 'node:test';
+import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -25,6 +25,10 @@ import { timeStamp, tsaForgetRests, TsaError, TSA_REST_MS } from '../src/server/
 import { TREEGENS_URL, TREEGENS_ORG_URL, TREEGENS_READ_ON } from '../src/lib/impactwords.ts';
 
 let db: Server['db'];
+// AbortSignal.timeout (the time-stamp wait in tsa.ts) does not keep Node running by itself. A live server is kept
+// running by its listening socket; here a plain timer does that, so a test waiting on a hung service is not cut off.
+const keepAlive = setInterval(() => {}, 1000);
+after(() => clearInterval(keepAlive));
 before(async () => {
   ({ db } = await boot());
 });

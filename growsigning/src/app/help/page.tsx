@@ -90,9 +90,16 @@ export default function Help() {
             <p className="muted small">Did the sender send you the link themselves, by WhatsApp, text message or chat, and not by email from us? Then we have no address for you and this cannot find it. Ask the sender: the document's page shows your link to them, also after everyone has signed.</p>
           </QA>
 
+          {/* Who holds what is recorded about a signer, who sees it, for how long and whom to ask (privacy-06). It
+              sits here, one tap from the Help link on every signing screen, so the signing screens keep their choices. */}
+          <QA id="your-data" q="What is kept about me when I sign, and who sees it?">
+            <p>Your name and email address as the sender typed them, the time of each step, the internet address of your connection, the type of browser and the time zone of your device, and what you filled in and signed. The sender and the admins of their account see all of it. It stays for as long as they keep the document. The sender decides about the document, so ask them for a copy or for it to be deleted.</p>
+            <p><Link href="/security/processing#signers">Who holds it, where, for how long, and whom to ask</Link></p>
+          </QA>
+
           <QA id="real" q="Is this email really from GrowSigning?">
             <p>Every signing request, reminder and completion email has a 12 character security code near the bottom.</p>
-            <p>Do not click anything in the email. Type our address into your browser yourself, open <b>Check an email</b> and enter the code. We tell you who sent it and open the document for you.</p>
+            <p>Do not click anything in the email. Type our address into your browser yourself, open <b>Check an email</b> and enter the code. We tell you who sent it and who it is for. To open the document, use the button in that same email: this page never hands out the link.</p>
             <p><Link href="/check" className="btn sm">Check an email</Link></p>
             <p className="muted small">We never ask for a password, a card number or a payment by email.</p>
           </QA>

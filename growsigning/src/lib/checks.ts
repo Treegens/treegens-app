@@ -105,7 +105,8 @@ export function checkLine(r: { role?: string; access_code?: any; verify?: any; l
   const via = inPerson || r.link_by_sender || r.form_visitor || r.link_given || r.wa_sent_to ? `${link}. ` : '';
   if (passed) return `${via}${passed.how}, passed ${plainTime(passed.at)}${r.access_code ? '. Also an access code chosen by the sender' : ''}`;
   if (isCodeCheck(r.verify)) return `${link}${code}. A one-time code by ${CHANNEL_WORDS[r.verify]} was asked for and was not passed`;
-  return r.access_code ? `${link}${code}` : inPerson || r.wa_sent_to || r.form_visitor || r.link_given ? link : `${link} only`;
+  // Someone whose link the sender passes on is fetched by the sender too (link_given): still "... only".
+  return r.access_code ? `${link}${code}` : inPerson || r.wa_sent_to || r.form_visitor || (r.link_given && !r.link_by_sender) ? link : `${link} only`;
 }
 
 /**
