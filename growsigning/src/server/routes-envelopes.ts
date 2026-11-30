@@ -11,7 +11,7 @@ import { bad, id, token, now, str, rateLimit, rateWait, isEmail, baseUrl, sha256
 import { inspectPdf, imageToPdf, imagesToPdf } from './pdf.ts';
 import { textOf } from './text.ts';
 import { formCapped } from './router.ts';
-import { assertSafePdf } from './pdfprobe.ts';
+import { assertSafePdf, senderKey } from './pdfprobe.ts';
 import { sendMail } from './mail.ts';
 import { creditsEnabled, available, isChargeable } from './credits.ts';
 import {
@@ -111,10 +111,13 @@ export async function storeUpload(c: Ctx, accountId: string | null) {
     }
     bytes = await imagesToPdf(pictures);
   } else if (!isPdf) bytes = await imageToPdf(bytes, isPng ? 'image/png' : 'image/jpeg');
-  // A PDF from outside is read first in a worker with limits on memory, time and how much it unpacks to, so one
-  // small file cannot stall or crash the server for everyone (pdfprobe.ts). Pictures made into a PDF just above are
-  // a file this server wrote. The words come from the same reading.
-  const probed = isPdf ? await assertSafePdf(bytes, { text: !!accountId }) : null;
+  // A PDF from outside is opened first in a worker, with the same pdf-lib the code below uses and limits on memory,
+  // on how much it unpacks to, and on how many objects and values it holds and how long it takes to parse
+  // (pdfprobe.ts). Nothing below opens it before that. inspectPdf below parses it again on this thread, so the limits
+  // bound how long one file can hold the server up (about LOAD_MS at most); they do not make that time zero. Pictures made into a PDF just above are a file this server wrote. The words
+  // come from the same reading. One sender (the account, or the connection of a signer) has only a few readings at
+  // a time: more is answered 429, and others' uploads go on.
+  const probed = isPdf ? await assertSafePdf(bytes, { text: !!accountId, who: senderKey(c, accountId) }) : null;
   const info = await inspectPdf(bytes);
   if (info.pages > 500) throw bad('That document has more than 500 pages. Split it into smaller documents and add them one by one.');
   const fid = id('fil');

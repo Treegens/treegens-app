@@ -386,12 +386,27 @@ test('a picture is always flagged as a scan, a PDF says which pages have no text
   assert.equal(scanWarning(docs[2]), '');
   assert.equal(pageList([3, 1, 2]), 'pages 1, 2 and 3');
   assert.equal(pageList([1, 2, 3, 4, 5, 6, 7, 8, 9]), 'pages 1, 2, 3, 4, 5, 6 and 3 more');
-  // A file a signer attaches is not judged.
-  const e = await simple(jo, 'attach@example.com');
+  // A file a signer attaches is not judged. A signer uploads only for an attachment field of theirs (routes-sign.ts):
+  // without one the upload is refused, so the envelope here asks for a file.
+  const e = await simple(jo, 'attach@example.com', { fields: [
+    { id: 'f', document_id: 'd', recipient_id: 'r', type: 'signature', page: 0, x: 0.1, y: 0.5, w: 0.3, h: 0.06 },
+    { id: 'a', document_id: 'd', recipient_id: 'r', type: 'attachment', page: 0, x: 0.1, y: 0.7, w: 0.3, h: 0.06 },
+  ] });
   await jo.post(`/envelopes/${e.id}/send`);
   const f = new FormData();
   f.append('file', new Blob([png], { type: 'image/png' }), 'id.png');
-  assert.equal((await visitor().call('POST', `/sign/${tokenFor(e.id, 'attach@example.com')}/upload`, f)).data.is_scan, false);
+  const attached = await visitor().call('POST', `/sign/${tokenFor(e.id, 'attach@example.com')}/upload`, f);
+  assert.equal(attached.status, 200, JSON.stringify(attached.data));
+  assert.equal(attached.data.is_scan, false);
+  assert.deepEqual(attached.data.scan_pages, []);
+  // The same picture on an envelope that asks this person for no file is refused, in words.
+  const none = await simple(jo, 'noattach@example.com');
+  await jo.post(`/envelopes/${none.id}/send`);
+  const g = new FormData();
+  g.append('file', new Blob([png], { type: 'image/png' }), 'id.png');
+  const refused = await visitor().call('POST', `/sign/${tokenFor(none.id, 'noattach@example.com')}/upload`, g);
+  assert.equal(refused.status, 403);
+  assert.equal(refused.data.error, 'This document asks you for no file. There is nothing to upload here.');
 });
 
 // ---- 8. Small things on the signing screen ---------------------------------------------------------------------------
@@ -1048,7 +1063,11 @@ test('a frozen access code on a closed envelope can be replaced, so the signer r
   assert.equal(Buffer.from(copy.data.slice(0, 5)).toString(), '%PDF-');
 
   // A file that starts like a PDF and is cut short is the person's file, not our fault: 400 in words, never 500.
-  const live = await simple(fe, 'attach.code@example.com', { subject: 'Attach a file' });
+  // The signer has an attachment field: a signer uploads only when the document asks them for a file (routes-sign.ts).
+  const live = await simple(fe, 'attach.code@example.com', { subject: 'Attach a file', fields: [
+    { id: 'f', document_id: 'd', recipient_id: 'r', type: 'signature', page: 0, x: 0.1, y: 0.5, w: 0.3, h: 0.06 },
+    { id: 'a', document_id: 'd', recipient_id: 'r', type: 'attachment', page: 0, x: 0.1, y: 0.7, w: 0.3, h: 0.06 },
+  ] });
   await fe.post(`/envelopes/${live.id}/send`);
   const cut = new TextEncoder().encode('%PDF-1.4 this is not really a pdf');
   const asFile = () => {

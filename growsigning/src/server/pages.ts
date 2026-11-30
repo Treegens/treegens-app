@@ -11,6 +11,7 @@ import { all, get, run, readBlob, saveBlob } from './db.ts';
 import { bad, id, now } from './util.ts';
 import { inspectPdf } from './pdf.ts';
 import { extractPages, textOf } from './text.ts';
+import { assertSafePdf } from './pdfprobe.ts';
 import { keepText } from './searchtext.ts';
 import { audit, type Actor } from './envelopes.ts';
 import { planPages, opWords, unchanged, type PagePlan } from '../lib/pages.ts';
@@ -32,9 +33,14 @@ export async function remakeFile(accountId: string, fileId: string, ops: any) {
   const planned = planPages(src.pages, ops);
   if ('error' in planned) throw bad(`${planned.error} Nothing was changed.`);
   if (unchanged(planned.plan, src.pages)) throw bad('These changes leave every page as it was, so nothing was changed. Remove, turn or move a page and try again.');
+  // The stored file came from outside. It was read in the worker when it was uploaded; it is read there again before
+  // pdf-lib opens it here, so a file kept from before the worker opened files with pdf-lib itself is held to the
+  // same limits (pdfprobe.ts).
+  const stored = readBlob(src.sha256);
+  await assertSafePdf(stored, { text: false, who: `acct:${accountId}` });
   let doc: PDFDocument;
   try {
-    doc = await PDFDocument.load(readBlob(src.sha256), { updateMetadata: false });
+    doc = await PDFDocument.load(stored, { updateMetadata: false });
   } catch {
     throw bad('The file of this document could not be read again, so its pages were not changed. Replace the file with a fresh copy and try again.');
   }

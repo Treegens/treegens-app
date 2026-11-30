@@ -154,7 +154,13 @@ test('recipients can check that an email is genuine, stop reminders, and report 
   const ok = (await anon.post('/public/check', { code: code!.toLowerCase() })).data;
   assert.equal(ok.genuine, true);
   assert.equal(ok.sender.email, 'jo@example.com');
-  assert.match(ok.url, /\/sign\//);
+  // No link comes back (routes-trust.ts): the code is in the same email as the link, and a sender can read the code of
+  // their own envelope, so a link handed out here would let them open and sign as the other person.
+  assert.equal('url' in ok, false);
+  assert.ok(!JSON.stringify(ok).includes(tokenFor(e.id, 'wary@example.com')), 'the signing link is nowhere in the answer');
+  assert.doesNotMatch(JSON.stringify(ok), /\/sign\//);
+  assert.equal(ok.for_name, 'Sam Signer');
+  assert.equal(ok.role, 'signer');
   assert.equal((await anon.post('/public/check', { code: 'AAAA-BBBB-CCCC' })).data.genuine, false);
   assert.equal((await anon.post('/public/check', { code: 'short' })).status, 400);
 

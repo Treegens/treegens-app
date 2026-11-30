@@ -29,6 +29,7 @@ import { bad, HttpError, rateLimit, rateWait } from './util.ts';
 import { CONVERT_KINDS_TEXT, needsConverter, OPERATOR_HINT, type ConvertNote } from '../lib/convert.ts';
 import { boxed, type BoxLevel } from './convert-box.ts';
 import { safeHtmlBytes } from './convert-html.ts';
+import { assertSafePdf } from './pdfprobe.ts';
 
 export const UNPACKED_MAX = 100_000_000;
 export const UNPACKED_RATIO = 20;
@@ -530,7 +531,7 @@ async function bySoffice(input: Uint8Array, ext: string): Promise<{ pdf: Uint8Ar
 
 const bigger = () => `The PDF made from this file is larger than ${OUTPUT_MAX / 1e6} MB, which is the most a document can be. Nothing was saved. Make the pictures in it smaller, or split it into parts, and upload again.`;
 
-async function byGotenberg(url: string, input: Uint8Array, ext: string): Promise<{ pdf: Uint8Array; tool: string }> {
+async function byGotenberg(url: string, input: Uint8Array, ext: string): Promise<{ pdf: Uint8Array; tool: string; gotenberg?: boolean }> {
   const form = new FormData();
   form.append('files', new Blob([new Uint8Array(input)]), `document${ext}`);
   let res: Response;
@@ -551,9 +552,8 @@ async function byGotenberg(url: string, input: Uint8Array, ext: string): Promise
   // Which LibreOffice made it, as the PDF itself says, and which Gotenberg, as it says when asked.
   g.__sggotenberg ??= fetch(`${url}/version`, { signal: AbortSignal.timeout(3000) }).then(async (r) => (r.ok ? (await r.text()).trim().slice(0, 40) : '')).catch(() => '');
   const version = /^[\w.+-]+$/.test(await g.__sggotenberg) ? ` ${await g.__sggotenberg}` : '';
-  const producer = await PDFDocument.load(pdf, { updateMetadata: false }).then((d) => d.getProducer() || '').catch(() => '');
-  const lo = /LibreOffice[\s/]*[\d.]+/i.exec(producer)?.[0].replace(/\//, ' ');
-  return { pdf, tool: lo ? `${lo} in Gotenberg${version}` : `Gotenberg${version}` };
+  // Which LibreOffice made it is read from the PDF in toPdf, once the PDF has been through the worker (pdfprobe.ts).
+  return { pdf, tool: `Gotenberg${version}`, gotenberg: true };
 }
 
 // The stub stands in for a converter in tests: a page that names what it was given, quickly, with no program.
@@ -620,6 +620,14 @@ export async function toPdf(bytes: Uint8Array, accountId: string): Promise<Conve
   const input = d.kind === 'txt' && !starts(bytes, 0xef, 0xbb, 0xbf) ? new Uint8Array(Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), bytes])) : d.kind === 'html' ? safeHtmlBytes(bytes).bytes : bytes;
   const made = await inLine(accountId, () => (on.mode === 'stub' ? byStub(input, d.kind as ConvertKind) : on.mode === 'gotenberg' ? byGotenberg(on.url!, input, k.ext) : bySoffice(input, k.ext)));
   if (!starts(made.pdf, 0x25, 0x50, 0x44, 0x46)) throw bad(COULD_NOT, 422, { code: 'convert_failed' });
+  // What a converter made from someone's file is a PDF from outside like any other: it is opened in the worker, with
+  // the same limits as an upload, before pdf-lib opens it here (pdfprobe.ts).
+  await assertSafePdf(made.pdf, { text: false, who: `acct:${accountId}` });
+  if ((made as any).gotenberg) {
+    const producer = await PDFDocument.load(made.pdf, { updateMetadata: false }).then((x) => x.getProducer() || '').catch(() => '');
+    const lo = /LibreOffice[\s/]*[\d.]+/i.exec(producer)?.[0].replace(/\//, ' ');
+    if (lo) made.tool = `${lo} in ${made.tool}`;
+  }
   // A TIFF with several pages must not lose any on the way: some converters read the first page only.
   if (d.kind === 'tiff' && (d as any).tiffPages > 1) {
     const got = await PDFDocument.load(made.pdf, { updateMetadata: false }).then((x) => x.getPageCount()).catch(() => 0);

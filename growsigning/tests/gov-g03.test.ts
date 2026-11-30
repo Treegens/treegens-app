@@ -26,8 +26,9 @@ function tableUnder(md: string, heading: string): string[][] {
     .map((l) => l.split(' | ').map((c) => c.replace(/^\|\s*|\s*\|$/g, '').trim()));
 }
 
-// The calls of node:crypto the whitepaper's inventory has to account for.
-const TRACKED = ['scryptSync', 'createCipheriv', 'createDecipheriv', 'hkdfSync', 'pbkdf2Sync', 'createHmac', 'createHash', 'sign', 'verify', 'randomBytes', 'randomInt', 'timingSafeEqual'];
+// The calls of node:crypto the whitepaper's inventory has to account for. "scrypt" is the password hash in either
+// form: crypto.scrypt (the one on Node's thread pool, which src/server/auth.ts uses) and scryptSync.
+const TRACKED = ['scrypt', 'createCipheriv', 'createDecipheriv', 'hkdfSync', 'pbkdf2Sync', 'createHmac', 'createHash', 'sign', 'verify', 'randomBytes', 'randomInt', 'timingSafeEqual'];
 
 /** Which files under src/server and scripts call each tracked primitive. `sign` and `verify` only as crypto.sign(. */
 export function cryptoScan(root = ROOT): Map<string, Set<string>> {
@@ -39,7 +40,9 @@ export function cryptoScan(root = ROOT): Map<string, Set<string>> {
   for (const f of files) {
     const src = fs.readFileSync(path.join(root, f), 'utf8');
     for (const t of TRACKED) {
-      const re = t === 'sign' || t === 'verify' ? new RegExp(`\\bcrypto\\.${t}\\s*\\(`) : new RegExp(`\\b${t}\\s*\\(`);
+      // scrypt: crypto.scrypt(, crypto.scryptSync( or a scryptSync( taken out of the module; a function of a file's own
+      // that happens to be called scrypt is not a call of node:crypto.
+      const re = t === 'sign' || t === 'verify' ? new RegExp(`\\bcrypto\\.${t}\\s*\\(`) : t === 'scrypt' ? /\b(?:crypto\.scrypt(?:Sync)?|scryptSync)\s*\(/ : new RegExp(`\\b${t}\\s*\\(`);
       if (re.test(src)) out.get(t)!.add(f);
     }
   }
@@ -100,6 +103,11 @@ test('whitepaper: the scan sees a new primitive in a file', () => {
     assert.deepEqual([...s.get('pbkdf2Sync')!], ['src/server/new.ts']);
     assert.deepEqual([...s.get('sign')!], ['src/server/new.ts']);
     assert.equal(s.get('createHash')!.size, 0);
+    // The password hash on the thread pool (crypto.scrypt with a callback) is seen as scrypt; a file's own function
+    // that is only called scrypt is not.
+    fs.writeFileSync(path.join(tmp, 'src/server/pw.ts'), "import crypto from 'node:crypto';\ncrypto.scrypt('a', 'b', 64, (e, k) => k);\n");
+    fs.writeFileSync(path.join(tmp, 'src/server/own.ts'), "const scrypt = (x: string) => x;\nexport const y = scrypt('a');\n");
+    assert.deepEqual([...cryptoScan(tmp).get('scrypt')!], ['src/server/pw.ts']);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

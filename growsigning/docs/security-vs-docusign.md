@@ -122,8 +122,10 @@ Each item: what DocuSign states, what GrowSigning has, and the smallest real nex
 ### Content-Security-Policy for scripts (live-infra-04)
 
 - Not a DocuSign fact; listed because it is GrowSigning's own remaining gap in the browser.
-- GrowSigning since this audit: scripts only from this site, and pages talk only to this site (`next.config.mjs`,
-  `src/proxy.ts`, `tests/security-audit-live.test.ts`). Inline scripts and eval are still allowed, so a script
+- GrowSigning since this audit: scripts only from this site, and a page's scripts send requests (fetch, XHR,
+  WebSocket, beacon) only to this site (`connect-src`; `next.config.mjs`, `src/proxy.ts`,
+  `tests/security-audit-live.test.ts`). There is no `default-src`, `img-src` or `form-action`, so pictures, styles,
+  fonts and frames can still come from other hosts and a form can still be sent to one. Inline scripts and eval are still allowed, so a script
   injected into a page itself is not stopped.
 - Next step: a nonce-based policy (`'nonce-...' 'strict-dynamic'`), loading pdf.js without `new Function`, first as
   Report-Only for a week. Engineering work; every page then renders on request, which costs some server time.

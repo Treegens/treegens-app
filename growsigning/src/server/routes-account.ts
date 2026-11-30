@@ -36,7 +36,8 @@ import { DEFAULT_REMINDER_DAYS } from '../lib/policy.ts';
 import { noteSignup } from './referrals.ts';
 import { forgottenFile, disputeFacts } from './evidence.ts';
 import { importedForVerify } from './importer.ts';
-import { sealForVerify } from './seal.ts';
+import { sealForVerify, sealCuts } from './seal.ts';
+import { assertSafePdf } from './pdfprobe.ts';
 import { holdForSecondStep, holdWrongPassword, needCode, twoStepOn, twoStepMe, sessionMade, passwordChanged } from './twostep.ts';
 // The security record of each account: one line where something happens (seclog.ts).
 import { record, signedIn, signedUp, signInFailed, settingsChanged } from './seclog.ts';
@@ -1000,6 +1001,11 @@ route('POST', '/public/verify', async (c) => {
   if (file.size > 40_000_000) throw bad('That file is too large.');
   const bytes = new Uint8Array(await file.arrayBuffer());
   const hash = sha256(bytes);
+  // Reading the seal opens the file with pdf-lib on this thread (seal.ts, ltv.ts), and anyone can send one here
+  // without signing in. So it is opened first in the worker, with the same pdf-lib and limits on memory, time and how
+  // much it unpacks to, as an upload is, and so is the part the seal covers (pdfprobe.ts). One connection has only a
+  // few readings at a time: more is answered 429, and everyone else's checks go on.
+  await assertSafePdf(bytes, { text: false, who: `ip:${c.ip}`, cuts: sealCuts(bytes) });
   // The digital seal inside the file, when it carries one (src/server/seal.ts): said beside the byte-for-byte answer.
   const seal = await sealForVerify(bytes);
   // A person shown only some of the files has a completed copy of their own, which is just as much this envelope's (visibility.ts).

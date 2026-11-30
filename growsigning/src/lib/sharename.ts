@@ -19,7 +19,7 @@ export const RESERVED: ReadonlySet<string> = new Set((
   // What exists under src/app and public today.
   'accessibility agree api app apple-icon.png archive-confirm billing change-email check counter dev developers embed f favicon.ico features forgot '
   + 'globals.css help icon.svg impact in-person layout.tsx login manifest.ts manifest.webmanifest not-found.tsx opengraph-image.alt.txt opengraph-image.png '
-  + 'opengraph-image page.tsx paid pricing procurement reset security share-target sign signin signup styles tco two-step-reset verify verify-email '
+  + 'opengraph-image page.tsx paid pricing procurement reset robots robots.ts security share-target sign signin signup styles tco two-step-reset verify verify-email '
   + 'brand clickwrap.js fonts offline.html pdfjs sw.js videos _next '
   // What a site like this one may get, and what browsers, crawlers and mail programs ask for by themselves.
   + 'robots.txt sitemap.xml sitemap humans.txt ads.txt security.txt .well-known well-known apple-touch-icon.png apple-touch-icon browserconfig.xml '

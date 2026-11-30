@@ -294,3 +294,325 @@ test('esign-integrity-07: wrong codes through a share link are counted for the l
   const src = fs.readFileSync(new URL('../src/server/sharelinks.ts', import.meta.url), 'utf8');
   assert.match(src, /shareWrongTries\(viaLink\(r\)\) >= SHARE_WRONG_MAX/);
 });
+
+// ---- PDFs that pdf-lib unpacks where a guess at its parse would not -------------------------------------------------
+//
+// The recheck found that a gate which reads /Filter and /Length with regexes is not pdf-lib: pdf-lib resolves an
+// indirect /Filter, decodes #-escapes in names and reads a dictionary of any length. Each file below unpacks to 40 MB
+// in pdf-lib (more than any part may), weighs a few dozen KB, and is a page pdf-lib opens. The worker now opens every
+// file with pdf-lib itself, so each must be refused before the main thread opens it.
+
+const BOMB = zlib.deflateSync(Buffer.alloc(40 * 1048576, 0x20), { level: 9 });
+function rawPdf(objs: (string | Buffer)[][]): Buffer {
+  const parts: Buffer[] = [Buffer.from('%PDF-1.7\n%\xe2\xe3\xcf\xd3\n', 'latin1')];
+  for (const o of objs) parts.push(...o.map((x) => (typeof x === 'string' ? Buffer.from(x, 'latin1') : x)), Buffer.from('\n'));
+  parts.push(Buffer.from('trailer\n<< /Root 1 0 R /Size 20 >>\n%%EOF\n'));
+  return Buffer.concat(parts);
+}
+const CATALOG = ['1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj'];
+const PAGES = ['2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj'];
+const pageObj = (more = '') => [`3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800]${more} >>\nendobj`];
+const streamObj = (n: number, dict: string, data: Buffer) => [`${n} 0 obj\n<< ${dict} /Length ${data.length} >>\nstream\n`, data, '\nendstream\nendobj'];
+const FLATE_9 = ['9 0 obj\n/FlateDecode\nendobj'];
+const PAD = `/Pad (${'x'.repeat(25_000)})`;
+
+function bypassFiles(): Record<string, Buffer> {
+  // An object stream inside an object stream: the outer one is small and ordinary, and holds object 4, the page's
+  // contents, which is itself a stream that unpacks to 40 MB. pdf-lib keeps the inner one as a stream; pdf.js and
+  // the page tools unpack it.
+  const inner = Buffer.concat([Buffer.from(`<< /Filter /FlateDecode /Length ${BOMB.length} >>\nstream\n`, 'latin1'), BOMB, Buffer.from('\nendstream\n')]);
+  const nested = Buffer.concat([Buffer.from('4 0 '), inner]);
+  return {
+    'object stream with an indirect /Filter': rawPdf([CATALOG, PAGES, pageObj(), FLATE_9, streamObj(10, '/Type /ObjStm /N 1 /First 5 /Filter 9 0 R', BOMB)]),
+    'page contents with a #-escaped filter name': rawPdf([CATALOG, PAGES, pageObj(' /Contents 4 0 R'), streamObj(4, '/Filter /F#6CateDecode', BOMB)]),
+    'object stream with a #-escaped filter name': rawPdf([CATALOG, PAGES, pageObj(), streamObj(10, '/Type /ObjStm /N 1 /First 5 /Filter /F#6CateDecode', BOMB)]),
+    'page contents with a dictionary over 20 KB': rawPdf([CATALOG, PAGES, pageObj(' /Contents 4 0 R'), streamObj(4, `/Filter /FlateDecode ${PAD}`, BOMB)]),
+    'object stream with a dictionary over 20 KB': rawPdf([CATALOG, PAGES, pageObj(), streamObj(10, `/Type /ObjStm /N 1 /First 5 ${PAD} /Filter /FlateDecode`, BOMB)]),
+    'nested object stream bomb': rawPdf([CATALOG, PAGES, pageObj(' /Contents 4 0 R'), streamObj(10, '/Type /ObjStm /N 1 /First 4 /Filter /FlateDecode', zlib.deflateSync(nested))]),
+    'a /Filter array with an indirect member': rawPdf([CATALOG, PAGES, pageObj(' /Contents 4 0 R'), FLATE_9, streamObj(4, '/Filter [9 0 R]', BOMB)]),
+  };
+}
+
+// The time /health takes while `work` runs, asked shortly after it starts.
+async function healthDuring<T>(work: Promise<T>): Promise<{ got: T; health: number }> {
+  const [got, health] = await Promise.all([
+    work,
+    (async () => { await new Promise((r) => setTimeout(r, 20)); const s = Date.now(); const h = await new Client().get('/health'); assert.equal(h.status, 200); return Date.now() - s; })(),
+  ]);
+  return { got, health };
+}
+
+test('appsec-recheck-1: the worker opens a file with pdf-lib itself, so no way of writing a filter gets a bomb past it', async () => {
+  const files = bypassFiles();
+  for (const [what, b] of Object.entries(files)) {
+    assert.ok(b.length < 120_000, `${what} weighs ${b.length}`);
+    // pdf-lib really does open each of them as a document with a page: they reach the code that would unpack them.
+    const doc = await PDFDocument.load(b, { updateMetadata: false, ignoreEncryption: true, throwOnInvalidObject: false }).catch(() => null);
+    assert.ok(doc && doc.getPageCount() === 1, `${what}: pdf-lib opens it`);
+    const p = await probePdf(b, { text: true });
+    assert.match(p.refused || '', /unpacks to far more than it looks/, `${what}: ${p.refused}`);
+    assert.equal(p.pages, null);
+  }
+  // The regex gate is gone: nothing in the probe looks for /Filter in the raw text any more.
+  const fs = await import('node:fs');
+  const src = fs.readFileSync(new URL('../src/server/pdfprobe.ts', import.meta.url), 'utf8');
+  assert.doesNotMatch(src, /\\\/Filter\\s/);
+  assert.match(src, /PDFDocument\.load\(b, \{ updateMetadata: false, ignoreEncryption: true, throwOnInvalidObject: false \}\)/);
+  assert.match(src, /DS\.prototype\.ensureBuffer = function/);
+});
+
+test('appsec-recheck-2: every bypass file is refused by the upload and by /public/verify, and the server stays free', async () => {
+  const files = bypassFiles();
+  const sender = await signUp('Rita Recheck', 'rita-recheck@example.com', '198.51.100.31');
+  let n = 0;
+  for (const [what, b] of Object.entries(files)) {
+    const t0 = Date.now();
+    const { got: up, health } = await healthDuring(sender.call('POST', '/files', asFile(b)));
+    assert.equal(up.status, 422, `${what}: ${JSON.stringify(up.data)}`);
+    assert.equal(up.data.code, 'pdf_too_heavy', what);
+    assert.match(up.data.error || up.data.message || JSON.stringify(up.data), /unpacks/, what);
+    assert.ok(health < 1500, `${what}: health waited ${health} ms during the upload`);
+    assert.ok(Date.now() - t0 < 10_000, `${what}: the upload took ${Date.now() - t0} ms`);
+
+    // /public/verify needs no sign-in. Each file from its own connection, so the hourly limit is not what answers.
+    const anon = new Client();
+    anon.ip = `198.51.100.${40 + n++}`;
+    const { got: v, health: h2 } = await healthDuring(anon.call('POST', '/public/verify', asFile(b)));
+    assert.equal(v.status, 422, `${what}: ${JSON.stringify(v.data)}`);
+    assert.equal(v.data.code, 'pdf_too_heavy', what);
+    assert.ok(h2 < 1500, `${what}: health waited ${h2} ms during /public/verify`);
+  }
+  // A signer's attachment goes through the same gate.
+  const e = await sender.post('/envelopes', {
+    subject: 'Send me your file', documents: [{ id: 'd', file_id: (await upload(sender, 1)).id }],
+    recipients: [{ id: 'r', role: 'signer', name: 'Abe Attach', email: 'abe-recheck@example.com' }],
+    fields: [
+      { id: 'f', document_id: 'd', recipient_id: 'r', type: 'signature', page: 0, x: 0.1, y: 0.5, w: 0.3, h: 0.06 },
+      { id: 'a', document_id: 'd', recipient_id: 'r', type: 'attachment', page: 0, x: 0.1, y: 0.7, w: 0.3, h: 0.06 },
+    ],
+  });
+  assert.equal(e.status, 200, JSON.stringify(e.data));
+  assert.equal((await sender.post(`/envelopes/${e.data.envelope.id}/send`)).status, 200);
+  const tok = tokenFor(e.data.envelope.id, 'abe-recheck@example.com');
+  const signer = new Client();
+  signer.ip = '198.51.100.60';
+  await signer.post(`/sign/${tok}/consent`);
+  const s = await signer.call('POST', `/sign/${tok}/upload`, asFile(files['a /Filter array with an indirect member']));
+  assert.equal(s.status, 422, JSON.stringify(s.data));
+  assert.equal(s.data.code, 'pdf_too_heavy');
+});
+
+test('appsec-recheck-3: ordinary PDFs, the samples in the repo and sealed PDFs still pass the upload and /public/verify', async () => {
+  const fs = await import('node:fs');
+  const root = new URL('../', import.meta.url);
+  const kept = ['tests/a11y/sample.pdf', 'tests/fixtures/place-labels-leadin.pdf', 'tests/fixtures/place-labels-heading.pdf', 'tests/fixtures/place-labels-mou.pdf', 'tests/fixtures/place-labels-signin.pdf',
+    'research/adobe-test/1-ssl-com.pdf', 'research/adobe-test/2-digicert.pdf', 'research/adobe-test/3-sectigo-qualified.pdf'];
+  // Sealed by a real seal service (PAdES B-T): the file the seal work was checked with. Files sealed by this server,
+  // with check data and a document time stamp after the seal, go through /public/verify in tests/ds-seal-ltv.test.ts.
+  const sealed = ['research/sealed-sandbox-sample.pdf'];
+  const sender = await signUp('Olga Ordinary', 'olga-ordinary@example.com', '198.51.100.70');
+  const made = await PDFDocument.create();
+  for (let i = 0; i < 3; i++) made.addPage().drawText(`Ordinary page ${i + 1}`, { x: 50, y: 700, font: await made.embedFont(StandardFonts.Helvetica) });
+  const withStreams = await made.save({ useObjectStreams: true });
+  const plain = await made.save({ useObjectStreams: false });
+  const all: [string, Uint8Array][] = [['made with object streams', withStreams], ['made without object streams', plain],
+    ...[...kept, ...sealed].map((p) => [p, new Uint8Array(fs.readFileSync(new URL(p, root)))] as [string, Uint8Array])];
+  let n = 0;
+  for (const [what, b] of all) {
+    const p = await probePdf(b, { text: true });
+    assert.equal(p.refused, null, `${what}: ${p.refused}`);
+    assert.ok(p.pages && p.pages.length >= 1, what);
+    const up = await sender.call('POST', '/files', asFile(b));
+    assert.equal(up.status, 200, `${what}: ${JSON.stringify(up.data)}`);
+    const anon = new Client();
+    anon.ip = `198.51.100.${80 + n++}`;
+    const v = await anon.call('POST', '/public/verify', asFile(b));
+    assert.equal(v.status, 200, `${what}: ${JSON.stringify(v.data)}`);
+    if (sealed.includes(what)) assert.equal(v.data.seal?.intact, true, `${what}: /verify still reads its seal`);
+  }
+  assert.match((await probePdf(withStreams, { text: true })).pages![1], /Ordinary page 2/);
+});
+
+test('appsec-recheck-4: a worker that fails, runs out of time or cannot finish refuses the file', async () => {
+  const saved = { ...probeLimits };
+  try {
+    // Out of time: the hard limit stops the worker, and the file is refused (never let through).
+    probeLimits.ms = 200;
+    probeLimits.holdMs = 1000;
+    const slow = await probePdf(await (await PDFDocument.create()).save(), { text: false });
+    assert.match(slow.refused || '', /takes far too long/);
+  } finally {
+    Object.assign(probeLimits, saved);
+  }
+  const fs = await import('node:fs');
+  const src = fs.readFileSync(new URL('../src/server/pdfprobe.ts', import.meta.url), 'utf8');
+  // Every way a worker can end without an answer is a refusal, not a pass.
+  assert.match(src, /w\.on\('exit', \(\) => end\(refuse\(/);
+  assert.match(src, /w\.on\('error', \(e: any\) => end\(refuse\(/);
+  assert.doesNotMatch(src, /refused: null, pages: null \}/);
+});
+
+test('appsec-recheck-5: one sender cannot fill the reading queue: 429 for them, everyone else goes on', async () => {
+  const { probeState } = await import('../src/server/pdfprobe.ts');
+  const { samplePdf } = await import('./helpers.ts');
+  const saved = { ...probeLimits };
+  const pdf = await samplePdf(1);
+  probeLimits.holdMs = 1500;
+  try {
+    const greedy = await signUp('Gus Greedy', 'gus-greedy@example.com', '198.51.100.90');
+    const other = await signUp('Opal Other', 'opal-other@example.com', '198.51.100.91');
+    const timed = async (p: Promise<{ status: number; data: any }>) => { const s = Date.now(); const r = await p; return { ...r, ms: Date.now() - s }; };
+    const theirs = [1, 2, 3, 4].map(() => timed(greedy.call('POST', '/files', asFile(pdf))));
+    await new Promise((r) => setTimeout(r, 50));
+    const mine = timed(other.call('POST', '/files', asFile(pdf)));
+    const { got, health } = await healthDuring(Promise.all([Promise.all(theirs), mine]));
+    const [g, o] = got;
+    const busy = g.filter((r) => r.status === 429);
+    assert.equal(busy.length, 2, JSON.stringify(g.map((r) => r.status)));
+    assert.equal(g.filter((r) => r.status === 200).length, 2);
+    for (const b of busy) {
+      assert.equal(b.data.code, 'pdf_reading_busy');
+      assert.equal(b.data.error || b.data.message, 'Your earlier documents are still being read. Wait until they are done, then send this one again.');
+    }
+    // The other account was not put behind the greedy one's second reading: it ran beside the first.
+    assert.equal(o.status, 200, JSON.stringify(o.data));
+    const slowest = Math.max(...g.filter((r) => r.status === 200).map((r) => r.ms));
+    assert.ok(o.ms < slowest - 700, `the other account waited ${o.ms} ms, the greedy one's last ${slowest} ms`);
+    assert.ok(health < 1500, `health waited ${health} ms`);
+
+    // /public/verify, with no sign-in: counted per connection.
+    const one = new Client();
+    one.ip = '198.51.100.92';
+    const two = new Client();
+    two.ip = '198.51.100.93';
+    const flood = [1, 2, 3].map(() => one.call('POST', '/public/verify', asFile(pdf)));
+    await new Promise((r) => setTimeout(r, 50));
+    const fair = two.call('POST', '/public/verify', asFile(pdf));
+    const fl = await Promise.all(flood);
+    assert.deepEqual(fl.map((r) => r.status).sort(), [200, 200, 429]);
+    assert.equal((await fair).status, 200);
+    // Nothing is left counted once the readings are done.
+    assert.deepEqual(probeState(), { running: 0, waiting: 0, senders: 0 });
+    // And afterwards the greedy sender is served again.
+    probeLimits.holdMs = 0;
+    assert.equal((await greedy.call('POST', '/files', asFile(pdf))).status, 200);
+  } finally {
+    Object.assign(probeLimits, saved);
+  }
+});
+
+// ---- PDFs that are slow to parse without unpacking anything ----------------------------------------------------------
+//
+// The attack after the recheck: a page list (/Kids) of 1.6 or 2 million references, 17 to 22 MB, under the upload
+// limit. Nothing in it unpacks, so the byte caps let it through, and inspectPdf then parsed it on the main thread for
+// about 4 seconds, with /health waiting. The worker now counts objects and values while pdf-lib parses and stops at
+// OBJECTS_MAX, ELEMENTS_MAX or LOAD_MS, so the main thread never parses such a file. A million empty objects (the
+// same idea in another shape, 15 seconds of parsing) and a dictionary of 1.5 million entries are refused too.
+
+function slowToParse(): Record<string, Buffer> {
+  const refs = (n: number) => { const k = new Array(n); for (let i = 0; i < n; i++) k[i] = `${100 + i} 0 R`; return k.join(' '); };
+  const wide = (n: number) => rawPdf([CATALOG, [`2 0 obj\n<< /Type /Pages /Kids [${refs(n)}] /Count ${n} >>\nendobj`], ['100 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] >>\nendobj']]);
+  const empties: string[][] = [CATALOG, PAGES, pageObj()];
+  for (let i = 0; i < 1_000_000; i++) empties.push([`${10 + i} 0 obj\nnull\nendobj`]);
+  const entries: string[] = [];
+  for (let i = 0; i < 1_500_000; i++) entries.push(`/K${i} ${i}`);
+  return {
+    'a page list of 1.6 million references': wide(1_600_000),
+    'a page list of 2 million references': wide(2_000_000),
+    'a million empty objects': rawPdf(empties),
+    'a dictionary of 1.5 million entries': rawPdf([CATALOG, PAGES, pageObj(` /X << ${entries.join(' ')} >>`)]),
+  };
+}
+
+// The longest the event loop was held up while `work` ran, measured by a timer that should fire every 10 ms, and the
+// slowest /health asked over and over meanwhile.
+async function stallDuring<T>(work: Promise<T>): Promise<{ got: T; loop: number; health: number }> {
+  let loop = 0;
+  let health = 0;
+  let on = true;
+  let last = Date.now();
+  const tick = setInterval(() => { const t = Date.now(); loop = Math.max(loop, t - last - 10); last = t; }, 10);
+  const asker = (async () => {
+    while (on) {
+      const s = Date.now();
+      const h = await new Client().get('/health');
+      assert.equal(h.status, 200);
+      health = Math.max(health, Date.now() - s);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  })();
+  try {
+    const got = await work;
+    return { got, loop, health };
+  } finally {
+    on = false;
+    clearInterval(tick);
+    await asker;
+  }
+}
+
+test('appsec-recheck-6: a file built to be slow to parse is refused in the worker; the main thread never parses it', async () => {
+  const files = slowToParse();
+  const { OBJECTS_MAX, ELEMENTS_MAX, LOAD_MS } = await import('../src/server/pdfprobe.ts');
+  assert.ok(OBJECTS_MAX <= 75_000 && ELEMENTS_MAX <= 500_000 && LOAD_MS <= 1_500);
+  const sender = await signUp('Kip Kids', 'kip-kids@example.com', '198.51.100.110');
+  let n = 0;
+  for (const [what, b] of Object.entries(files)) {
+    assert.ok(b.length < 25_000_000, `${what} weighs ${b.length}, under the upload limit`);
+    const p = await probePdf(b, { text: true });
+    assert.match(p.refused || '', /built from far more parts|takes far too long to open/, `${what}: ${p.refused}`);
+    const t0 = Date.now();
+    const { got: up, loop, health } = await stallDuring(sender.call('POST', '/files', asFile(b)));
+    assert.equal(up.status, 422, `${what}: ${JSON.stringify(up.data).slice(0, 300)}`);
+    assert.equal(up.data.code, 'pdf_too_heavy', what);
+    // Reading 20 MB of upload and handing it to the worker takes a little; parsing it for seconds does not happen.
+    assert.ok(loop < 600, `${what}: the event loop was held up ${loop} ms during the upload`);
+    assert.ok(health < 1000, `${what}: health waited ${health} ms during the upload`);
+    assert.ok(Date.now() - t0 < 10_000, `${what}: the upload took ${Date.now() - t0} ms`);
+    const anon = new Client();
+    anon.ip = `198.51.100.${120 + n++}`;
+    const v = await anon.call('POST', '/public/verify', asFile(b));
+    assert.equal(v.status, 422, `${what}: ${JSON.stringify(v.data).slice(0, 300)}`);
+    assert.equal(v.data.code, 'pdf_too_heavy', what);
+  }
+  // An ordinary document of 500 pages is far inside the limits.
+  const doc = await PDFDocument.create();
+  const f = await doc.embedFont(StandardFonts.Helvetica);
+  for (let i = 0; i < 500; i++) doc.addPage([600, 800]).drawText(`Page ${i + 1} of an ordinary long document`, { x: 50, y: 700, size: 12, font: f });
+  const long = await sender.call('POST', '/files', asFile(await doc.save()));
+  assert.equal(long.status, 200, JSON.stringify(long.data).slice(0, 300));
+  assert.equal(long.data.pages, 500);
+});
+
+test('appsec-recheck-7: the page tools refuse a stored file that is slow to parse, before pdf-lib opens it on the main thread', async () => {
+  const { saveBlob, run, get } = await import('../src/server/db.ts');
+  const { remakeFile } = await import('../src/server/pages.ts');
+  const owner = await signUp('Pam Pagetools', 'pam-pagetools@example.com', '198.51.100.130');
+  const file = await upload(owner, 2);
+  const accountId = get('SELECT account_id FROM files WHERE id=?', file.id).account_id;
+  // As a file kept from before the worker counted parsing: the stored bytes are the 2 million reference page list.
+  run('UPDATE files SET sha256=? WHERE id=?', saveBlob(slowToParse()['a page list of 2 million references']), file.id);
+  const { got, loop } = await stallDuring(remakeFile(accountId, file.id, [{ op: 'remove', page: 1 }]).then(() => null, (e: any) => e));
+  assert.ok(got, 'the change is refused');
+  assert.equal((got as any).status, 422, String(got));
+  assert.equal((got as any).data?.code, 'pdf_too_heavy');
+  assert.ok(loop < 600, `the event loop was held up ${loop} ms`);
+});
+
+test('appsec-recheck-8: what the source and the security page say about the limits is what the code does', async () => {
+  const fs = await import('node:fs');
+  const read = (p: string) => fs.readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
+  // The comment above the gate in storeUpload no longer says one file cannot stall the server.
+  const routes = read('src/server/routes-envelopes.ts');
+  assert.doesNotMatch(routes, /so one small file cannot stall or crash the server for everyone/);
+  assert.match(routes, /they do not make that time zero/);
+  const probe = read('src/server/pdfprobe.ts');
+  assert.match(probe, /Ctx\.prototype\.assign = function/);
+  assert.match(probe, /ObjParser\.prototype\.parseObject = function/);
+  for (const p of ['docs/controls.md', 'docs/procurement/security-whitepaper.md']) {
+    const s = read(p);
+    assert.match(s, /75,000 objects or 500,000 values/, p);
+    assert.match(s, /1\.5 seconds/, p);
+    assert.doesNotMatch(s, /4 seconds to read/, p);
+  }
+});

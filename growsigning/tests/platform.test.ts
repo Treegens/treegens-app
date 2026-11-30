@@ -400,7 +400,10 @@ test('a member who closes their own login takes their API keys along, and the te
   await join(owner, 'Sec Admin', 'sec.admin@example.com', 'admin');
   await join(owner, 'Plain Member', 'plain.member@example.com');
   const admins = ['tia.lead@example.com', 'sec.admin@example.com'];
-  const keyMail = (to: string) => mailTo(to).filter((m) => /API keys? /.test(m.subject));
+  // What is said about keys that go off with a login. The security alert an admin gets when a key is made (seclog.ts,
+  // at most once an hour) is a mail of its own, checked by itself below.
+  const alertOf = (m: any) => /^Security alert for /.test(m.subject);
+  const keyMail = (to: string) => mailTo(to).filter((m) => /API keys? /.test(m.subject) && !alertOf(m));
   const listed = async (name: string) => (await owner.get('/api-keys')).data.keys.find((k: any) => k.name === name);
 
   // Lea has a workspace of her own with a key in it, and is a member of Tia's team with another key.
@@ -450,6 +453,11 @@ test('a member who closes their own login takes their API keys along, and the te
   await lea.post('/me/delete', { password });
   const short = (m: any) => m.subject.replace("An API key of Tia Lead's workspace ", '');
   assert.deepEqual(keyMail('tia.lead@example.com').map(short), ['is switched off: Lea Ver is closing their login', 'works again: Lea Ver kept their login', 'is switched off: Lea Ver is closing their login']);
+  // Every admin of the team, and nobody else, was alerted once that a key was made in it (seclog.ts, sent just after
+  // the key was made, at most once an hour). Lea's own workspace has its own alert, to her as its owner.
+  for (const to of admins) assert.deepEqual(mailTo(to).filter(alertOf).map((m: any) => m.subject), ["Security alert for Tia Lead's workspace: An API key was made"]);
+  assert.equal(mailTo('plain.member@example.com').filter(alertOf).length, 0);
+  assert.deepEqual(mailTo('lea.ver@example.com').filter(alertOf).map((m: any) => m.subject), ["Security alert for Lea Ver's workspace: An API key was made"]);
   db.run("UPDATE users SET closing_at=? WHERE email='lea.ver@example.com'", new Date(Date.now() - 1000).toISOString());
   assert.ok((await cron.tick()).purged >= 1);
   assert.equal(db.get("SELECT COUNT(*) n FROM users WHERE email='lea.ver@example.com'").n, 0);

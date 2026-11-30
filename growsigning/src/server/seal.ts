@@ -211,6 +211,18 @@ async function readerFinds(bytes: Buffer, r: Range): Promise<boolean> {
   return false;
 }
 
+/**
+ * Where the part a seal covers ends, when more follows it in the file: checkSeal opens that leading part with pdf-lib
+ * on its own (ltvTail in ltv.ts), so the worker that checks a file from outside opens it too (pdfprobe.ts, cuts).
+ */
+export function sealCuts(input: Uint8Array): number[] {
+  const bytes = Buffer.from(input.buffer, input.byteOffset, input.byteLength);
+  const f = findSeals(bytes)[0];
+  if (!f || f.broken) return [];
+  const end = f.range[2] + f.range[3];
+  return end > 0 && end < bytes.length ? [end] : [];
+}
+
 /** Checks the last PAdES seal in a file. Null when the file carries none. Never throws for a strange file. */
 export async function checkSeal(input: Uint8Array): Promise<SealCheck | null> {
   const bytes = Buffer.from(input);

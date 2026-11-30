@@ -152,17 +152,29 @@ answers that an address already has a login.
 
 - A request body is read only up to a limit, whatever it says its length is: 8 MB of JSON on a route that needs no
   sign-in, 40 MB signed in, a file upload 27 MB (`src/server/router.ts`).
-- Every PDF from outside (a sender's upload, a signer's attachment, a paper scan, an import) is read first in a
-  worker thread with a memory limit (512 MB) and a time limit (30 seconds). It is refused when a part of it unpacks
-  to more than 8 MB, its page contents together to more than 64 MB, or one page takes more than 4 seconds to read
-  (`src/server/pdfprobe.ts`). Pictures inside a PDF are not counted, since nothing here unpacks them.
+- Every PDF from outside (a sender's upload, a signer's attachment, a paper scan, an import, a converter's output, a
+  file dropped on `/verify`) is opened first in a worker thread with a memory limit (512 MB) and a time limit (30
+  seconds), by pdf-lib as the server later opens it, so an indirect `/Filter`, a name with `#` escapes or a long
+  dictionary is read the way the server reads it. pdf-lib's own decoders are capped while it does, every stream it
+  parsed is then unpacked again under the cap, and pdf.js reads the words. It is refused when a part of it unpacks to
+  more than 8 MB, its parts together to more than 64 MB, it holds more than 75,000 objects or 500,000 values
+  (a page list of millions of references parses slowly without unpacking anything), pdf-lib takes more than 1.5
+  seconds to parse it and walk its pages, pdf.js takes more than 1.5 seconds to open it or to read one page, or the
+  worker runs out of memory or time or fails (`src/server/pdfprobe.ts`). Pictures inside a PDF are not counted, since
+  nothing here unpacks them. One account, or one connection on routes without sign-in, has at most 2 readings
+  running or waiting, one at a time; more is answered 429. This limits what one crafted file can do; it does not
+  rule out a slowdown: a file under the limits is still read on the main thread, for up to about
+  the same 1.5 seconds, and many senders together can
+  fill the queue of 20, which answers 503.
 - A signer can upload a file only when the document has an attachment field for them, and an envelope takes at most
   250 MB of such files.
 - Every page is sent with Strict-Transport-Security (two years, with subdomains, not preloaded), a Permissions-Policy,
   Cross-Origin-Opener-Policy `same-origin` and a Content-Security-Policy with `object-src 'none'`, `base-uri 'self'`,
-  the frame rules, `script-src 'self' 'unsafe-inline' 'unsafe-eval'` and `connect-src 'self' blob: data:`
-  (`next.config.mjs`, `src/proxy.ts`). So a script from another host does not run and a page cannot send data to
-  another host by fetch, XHR or WebSocket. Inline scripts and eval are still allowed, so the policy does not stop a
+  the frame rules, `script-src 'self' 'unsafe-inline' 'unsafe-eval'`, `connect-src 'self' blob: data:` and
+  `worker-src 'self' blob:` (`next.config.mjs`, `src/proxy.ts`). So a script from another host does not run and a
+  page's scripts cannot send requests to another host by fetch, XHR, WebSocket or beacon. There is no `default-src`,
+  `img-src`, `style-src`, `font-src`, `frame-src` or `form-action`, so pictures, styles, fonts and frames can still
+  be loaded from other hosts and a form can still be sent to one. Inline scripts and eval are still allowed, so the policy does not stop a
   script injected into a page itself: that needs a nonce, which is not done yet. Answers under `/api/` (except
   `/api/public/`) carry Cross-Origin-Resource-Policy `same-origin`, and private pages (signing links, forms, the app,
   the API) carry `X-Robots-Tag: noindex, nofollow, noarchive` besides `robots.txt`.
