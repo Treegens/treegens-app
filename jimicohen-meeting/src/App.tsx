@@ -28,9 +28,11 @@ const Kit = import.meta.env.DEV ? lazy(() => import('./dev/Kit')) : null;
  * path instead, and only the booking page of the event it opens is there (ShortLinkApp).
  */
 const SHORT = typeof window !== 'undefined' ? shortNameOfPath(window.location.pathname) : null;
+/** The path the short page is on: "/meet", or its other name such as "/jimi" (SHORT_LINK_ALIASES). */
+const SHORT_BASE = SHORT ? `/${window.location.pathname.split('/')[1]}` : '';
 
 export default function App() {
-  if (SHORT) return <ShortLinkApp name={SHORT} />;
+  if (SHORT) return <ShortLinkApp name={SHORT} base={SHORT_BASE} />;
   return (
     <AppErrorBoundary>
       <BrowserRouter basename={APP_BASE} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
@@ -57,11 +59,11 @@ export default function App() {
  * every step. The dashboard and co-host chunks are never loaded here. Links to other app pages are plain
  * links to /meeting/... (src/lib/links.tsx).
  */
-function ShortLinkApp({ name }: { name: ShortName }) {
+function ShortLinkApp({ name, base }: { name: ShortName; base: string }) {
   return (
     <AppErrorBoundary>
       <OutsideAppBase.Provider value={true}>
-        <BrowserRouter basename={`/${name}`} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+        <BrowserRouter basename={base || `/${name}`} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
           <Routes>
             <Route path="/" element={<BookingPage shortName={name} />} />
             <Route path="*" element={<LeaveShortPath />} />
