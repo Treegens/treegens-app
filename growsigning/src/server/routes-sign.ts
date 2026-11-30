@@ -1,6 +1,6 @@
 import { route, pdfResponse, type Ctx } from './router.ts';
 import { listName } from '../lib/docname.ts';
-import { get, run, readBlob } from './db.ts';
+import { get, run, readBlob, linkKey } from './db.ts';
 import { bad, hmac, now, str, rateLimit, safeEqual, fmtCode, HttpError } from './util.ts';
 import { cookie, readCookie } from './auth.ts';
 import { handDevice } from './handover.ts';
@@ -93,10 +93,10 @@ export function look(c: Ctx, needUnlocked = true) {
   const member = memberOf(c.params.token);
   // A delegate's link, or the person's own link once their delegate has it (delegation.ts).
   const dlink = member ? null : delegateLinkOf(c.params.token);
-  const r = member ? get('SELECT * FROM recipients WHERE id=?', member.recipient_id) : dlink ? get('SELECT * FROM recipients WHERE id=?', dlink.recipient_id) : get('SELECT * FROM recipients WHERE token=?', c.params.token);
+  const r = member ? get('SELECT * FROM recipients WHERE id=?', member.recipient_id) : dlink ? get('SELECT * FROM recipients WHERE id=?', dlink.recipient_id) : get('SELECT * FROM recipients WHERE token_key=?', linkKey(c.params.token));
   if (!r) {
     // 410 tells the page this link was replaced, so it can offer to send the current one instead of a dead end.
-    if (get('SELECT 1 x FROM retired_tokens WHERE token=?', c.params.token)) {
+    if (get('SELECT 1 x FROM retired_tokens WHERE token_key=?', linkKey(c.params.token))) {
       // Someone who passed it on and stays on as a copy is told that, not offered a link that is no longer theirs.
       // The sender is not alerted: this is the person they chose to keep on.
       if (keptCopyLink(c.params.token)) throw new HttpError(410, KEPT_COPY_LINK, { code: 'kept_copy' });
@@ -347,7 +347,7 @@ function noteZone(e: any, r: any, tz: any, actor: any, finish = false) {
 
 route('POST', '/sign/:token/consent', async (c) => {
   find(c);
-  const b = await c.req.json().catch(() => ({}));
+  const b = await c.body().catch(() => ({}));
   // The first member of a group who agrees takes the document on for the group, and is the recipient from here on.
   // Whoever comes second is told who has it (takeOn in groups.ts).
   // The account's own text, when it has one: the screen must have shown the version in use (ownAtConsent).
@@ -420,7 +420,14 @@ route('POST', '/sign/:token/save', async (c) => {
 route('POST', '/sign/:token/upload', async (c) => {
   const { e, r } = find(c);
   if (e.status !== 'sent' || (r.status !== 'sent' && r.status !== 'viewed')) throw notOpen(e, r);
+  // Only a person who has a file to give is taken a file: an attachment field of theirs, or one anyone may fill in.
+  // Without this any link was a way to fill the server's one disk with files nobody asked for.
+  const fields = get("SELECT COUNT(*) n FROM fields WHERE envelope_id=? AND type='attachment' AND (recipient_id=? OR shared=1)", e.id, r.id).n;
+  if (!fields) throw bad('This document asks you for no file. There is nothing to upload here.', 403);
   rateLimit(`upload:${r.id}`, 30, 3600_000);
+  // At most a few files a field over the life of the envelope, whoever sends them.
+  const kept = get('SELECT COUNT(*) n, COALESCE(SUM(size),0) b FROM files WHERE account_id IS NULL AND via_envelope=?', e.id);
+  if (kept.n >= 20 + fields * 10 || kept.b >= 250_000_000) throw bad('This document has been sent as many files as it can take. Ask the sender to look at it.', 429);
   const file = await storeUpload(c, null);
   // The file belongs to no account. It remembers the envelope it came in through, so deleting that envelope or its
   // account removes it also when the signer never attached it to a field.

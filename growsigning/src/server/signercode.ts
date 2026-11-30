@@ -149,8 +149,20 @@ export function lockedView(view: any, r: any, accessLocked: boolean, gate: strin
   };
 }
 
+/**
+ * How this person's current link reached them, besides our email, for the identity line: `form_visitor` when they
+ * typed their name and address on a public form and were given the link on the spot, `link_given` when the sender or
+ * their system asked for this link (POST /envelopes/:id/recipient-view) after it was made.
+ */
+export function linkFacts(e: any, r: any): { form_visitor: boolean; link_given: boolean } {
+  const form_visitor = !!e?.powerform_id && !!e.form_recipient_id && e.form_recipient_id === r?.id;
+  const replaced = r?.id && r.link_issued_at ? get('SELECT MAX(retired_at) t FROM retired_tokens WHERE recipient_id=?', r.id)?.t : null;
+  const link_given = !!r?.link_issued_at && (!replaced || r.link_issued_at > replaced);
+  return { form_visitor, link_given };
+}
+
 /** A copy of the envelope whose recipients each carry `check_line`: how they were checked, for the certificate. */
-export const withCheckLines = (e: any) => ({ ...e, recipients: e.recipients.map((r: any) => ({ ...r, check_line: checkLine(r, passedCheck(r)) })) });
+export const withCheckLines = (e: any) => ({ ...e, recipients: e.recipients.map((r: any) => ({ ...r, check_line: checkLine({ ...r, ...linkFacts(e, r) }, passedCheck(r)) })) });
 
 /**
  * What a sender is given about a recipient's check: "verify" always as one of the three words, "text_link" as yes or
@@ -669,6 +681,21 @@ const brandOf = (accountId: string) => {
   return { name: a?.name, color: a?.brand_color, logo: a?.brand_logo };
 };
 // Told to the sender at most once a day for each person and reason, with the envelope's record as the memory.
+/**
+ * Through a share link a stranger can pick a name and guess at its six-digit codes, five tries a code, as many
+ * codes as the limits allow, for as long as the envelope is open. So the wrong tries through the share link are
+ * counted for the whole life of the person's link (the stamp of these codes changes with the link), and at
+ * SHARE_WRONG_MAX the share link stops opening for that person. Their own link from the email still works.
+ */
+export const SHARE_WRONG_MAX = 20;
+export const shareWrongTries = (r: any): number => Number(get('SELECT COALESCE(SUM(fails),0) n FROM signer_codes WHERE recipient_id=? AND stamp=?', r.id, deviceStamp(r))?.n || 0);
+export async function shareStopped(e: any, r: any, shareName: string) {
+  await tellOnce(e, 'Share link stopped for one person', `${r.name}: ${SHARE_WRONG_MAX} wrong codes were typed through share link /${shareName}, so it no longer opens for this person. Their own link still works.`, () =>
+    notifySender(e, 'problems', `Share link stopped: ${e.subject}`, `Share link /${shareName} no longer opens for ${r.name}`,
+      [`Someone typed ${SHARE_WRONG_MAX} wrong codes for ${r.name} through share link /${shareName}, so that link no longer opens the document for them. The link in the email we sent ${r.name} still works.`,
+        'This can be someone guessing. If it was them, send them their own link again from the envelope page.']));
+}
+
 async function tellOnce(e: any, action: string, detail: string, mail: () => Promise<void>) {
   if (get('SELECT 1 x FROM audit WHERE envelope_id=? AND action=? AND detail=? AND at > ?', e.id, action, detail, iso(Date.now() - 864e5))) return;
   audit(e.id, SYSTEM, action, detail);

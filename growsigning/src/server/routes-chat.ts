@@ -1,5 +1,5 @@
 import { route, type Ctx } from './router.ts';
-import { get } from './db.ts';
+import { get, linkKey } from './db.ts';
 import { bad, rateLimit, str, HttpError } from './util.ts';
 import { addressKey } from './clickwrap.ts';
 import { answer, cleanConversation } from './chat.ts';
@@ -95,7 +95,7 @@ route('POST', '/public/chat', async (c) => {
   const conv = cleanConversation(b.messages);
   if (!conv) throw bad('Type a question first.');
   const token = str(b.link, 200);
-  const signer = token ? get('SELECT id FROM recipients WHERE token=?', token) : null;
+  const signer = token ? get('SELECT id FROM recipients WHERE token_key=?', linkKey(token)) : null;
   // 'AI answers in the help chat' off, for the account signed in here or for the account whose document is being signed.
   const noModel = !aiAnswersFor(c.account?.id) || (!!signer && !aiAnswersFor(accountOfLink(token))) || !aiAnswersFor(accountOfForm(str(b.form, 120)));
   return answer(conv, chatScreen(b.screen), { ip: c.ip, link: signer?.id || null, account: c.account?.id || null, gone: c.req.signal, noModel });

@@ -92,7 +92,7 @@ route('GET', '/envelopes/:id/retention', (c) => retentionFacts(c, mine(c, c.para
 // ---- The people who run the server ---------------------------------------------------------------------------------
 
 const operator = (c: any) => {
-  if (!isOperator(c.user)) throw new HttpError(404, 'Not found');
+  if (!isOperator(c.user, c.auth)) throw new HttpError(404, 'Not found');
 };
 // The holds that are on, in every account: what an operator needs to find the one a court order or a legal duty names.
 route('GET', '/operator/holds', (c) => {

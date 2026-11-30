@@ -277,7 +277,8 @@ test('4. /security and /security/processing name the model and host; "nothing is
   // and training. Never "nothing is sent to train a model" there.
   const hosted = chatPrivacyPoint({ OPENROUTER_API_KEY: 'k' });
   assert.match(hosted.text, /^It goes to OpenRouter, which is listed under "Where your data is" below\. Answers come from moonshotai\/kimi-k3 on openrouter\.ai\./);
-  assert.match(hosted.text, /What OpenRouter keeps of what is typed, and whether it trains on it, is set by its own terms\.$/);
+  // OpenRouter is told to pass it only to a company that keeps nothing (security-audit-data: privacy-03).
+  assert.match(hosted.text, /zero data retention\), and to refuse it rather than send it anywhere else\. What OpenRouter itself keeps of what is typed, and whether it trains on it, is set by its own terms\. Which of those companies runs the model is chosen by OpenRouter for each request, so it is not named here\.$/);
   for (const env of [{ OPENROUTER_API_KEY: 'k' }, { MOONSHOT_API_KEY: 'k' }, { SUPPORT_CHAT_API_KEY: 'k', SUPPORT_CHAT_BASE_URL: 'https://llm.example.org/v1' }]) {
     const t = chatPrivacyPoint(env).text, row = dataPlace(env).processors.find((x: any) => x.id === 'chat')!;
     assert.doesNotMatch(t, /train a model/, JSON.stringify(env));
@@ -293,7 +294,7 @@ test('4. /security and /security/processing name the model and host; "nothing is
   const sec = read('src/app/security/page.tsx'), proc = read('src/app/security/processing/page.tsx');
   assert.match(sec, /chatPrivacyPoint\(\)/);
   assert.match(proc, /<b>The help chat:<\/b> \{CHAT_KEPT_PAGE\}/);
-  assert.match(proc, /chatAt\.inside \? CHAT_NOT_TRAINED : chatTermsLine\(chatAt\.name/);
+  assert.match(proc, /chatAt\.inside \? CHAT_NOT_TRAINED : chatAt\.style === 'openrouter' \? openRouterLine\(\) : chatTermsLine\(chatAt\.name/);
   assert.match(proc, /modelLine\(chatAt\)/);
   const dpa = read('docs/procurement/data-processing-terms-template.md');
   assert.ok(dpa.includes('The help chat: the software stores nothing typed into it.'));

@@ -5,6 +5,8 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { frameAncestors } from './server/embed';
 
+const BASE_POLICY = "object-src 'none'; base-uri 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; connect-src 'self' blob: data:; worker-src 'self' blob:";
+
 export function proxy(request: NextRequest) {
   const res = NextResponse.next();
   let policy: string | null = null;
@@ -14,7 +16,8 @@ export function proxy(request: NextRequest) {
     // If the answer cannot be worked out, the page may not be framed by anyone else.
     policy = "frame-ancestors 'self'";
   }
-  if (policy) res.headers.set('Content-Security-Policy', policy);
+  // The same rules as every other page (BASE_POLICY in next.config.mjs), so this header never drops them.
+  if (policy) res.headers.set('Content-Security-Policy', `${policy}; ${BASE_POLICY}`);
   return res;
 }
 

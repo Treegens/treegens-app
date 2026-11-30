@@ -4,10 +4,11 @@ import { can } from './perm.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { route, type Ctx } from './router.ts';
-import { all, get, run, tx, readBlob, dataDir } from './db.ts';
+import { all, get, run, tx, readBlob, dataDir, scrubDeleted } from './db.ts';
 import { bad, id, now, isEmail, str, rateLimit, baseUrl, parseCode, shortCode, sha256, hmac, HttpError } from './util.ts';
 import { referralAbuse } from './referrals.ts';
 import { checkPassword, hasPassword } from './auth.ts';
+import { twoStepOn } from './twostep.ts';
 import { sendMail } from './mail.ts';
 import { auditTrail, emailMyLinks, resendFromRetired } from './envelopes.ts';
 import { loadEnvelope, reportAbuse } from './envelopes.ts';
@@ -17,7 +18,7 @@ import { sameEmail } from './credits.ts';
 import { unpaidDailyRecipients, PAID_TRUST_DAYS } from '../lib/policy.ts';
 import { isDeploymentBilling } from '../lib/billingmode.ts';
 import { advance, emailRefusal, hasNotPaid, dailyCap, PAUSED_MEANS } from './envelopes.ts';
-import { CLOSE_GRACE_DAYS, CLOSING_REMINDER_DAYS, MAIL_COPY_DAYS } from '../lib/policy.ts';
+import { CLOSE_GRACE_DAYS, CLOSING_REMINDER_DAYS, MAIL_COPY_DAYS, UNCONFIRMED_DAYS } from '../lib/policy.ts';
 import { zipStream, safeName, ZIP_MAX_BYTES, ZIP_MAX_FILES, type ZipEntry } from './zip.ts';
 import { memberForCode, memberReported, removedMemberCheck } from './groups.ts';
 import { forgetChosen } from './tplroles.ts';
@@ -77,7 +78,10 @@ route('POST', '/public/check', async (c) => {
   if (e.purged_at) return { genuine: true, deleted: true, deleted_at: e.purged_at, can_report: true };
   const sender = get('SELECT name, email FROM users WHERE id=?', e.sender_id);
   const account = get('SELECT name, suspended_at FROM accounts WHERE id=?', e.account_id);
-  return { genuine: true, sender, account: account?.name, paused: !!account?.suspended_at, subject: e.subject, status: e.status, sent_at: r.sent_at || e.sent_at, for_name: r.name, role: r.role, url: `${baseUrl()}/sign/${r.token}` };
+  return { genuine: true, sender, account: account?.name, paused: !!account?.suspended_at, subject: e.subject, status: e.status, sent_at: r.sent_at || e.sent_at, for_name: r.name, role: r.role };
+  // No link comes back. The code is in the same email as the link, so the person who has the email has the link. A
+  // sender can read the code of their own envelope, and a link handed out here would let them open and sign it as
+  // the other person with no trace in the record.
 }, 'public');
 
 // "Report this email", from the email itself or from the check page. The security code is enough, so nobody has to
@@ -453,6 +457,9 @@ export function purgeUser(userId: string): any[] {
       shas.push(...forgetClickwraps(a.id));
       // The account's retention record keeps what happened to which envelope, without names or words (records.ts).
       forgetRetentionLog(a.id);
+      // The trees counted for its signatures stay in the totals, with nothing that leads back to a person, an
+      // envelope or the account: no signer fingerprint, no ids (privacy-12).
+      run("UPDATE impact_signed SET who=NULL, envelope_id=NULL, account_id=NULL, recipient_id='gone_' || lower(hex(randomblob(10))) WHERE account_id=?", a.id);
       run('DELETE FROM accounts WHERE id=?', a.id);
     }
     // In teams they only belonged to, what they sent passes to the owner so nothing is stranded.
@@ -512,7 +519,30 @@ export function purgeUser(userId: string): any[] {
     run('DELETE FROM users WHERE id=?', userId);
   });
   removeUnusedBlobs(shas);
+  // Nothing of it is left in the database file or its write-ahead log (secure_delete, db.ts).
+  scrubDeleted();
   return stopped;
+}
+
+// A login made with an address nobody confirmed (a typo, or somebody else's address) holds a name, an address and
+// perhaps a phone number of a person who may never have chosen this service. It cannot send anything, so after
+// UNCONFIRMED_DAYS it goes, with whatever it set up, unless it belongs to a team or anything was sent from it.
+export function purgeUnconfirmed(): number {
+  const before = new Date(Date.now() - UNCONFIRMED_DAYS * 864e5).toISOString();
+  let n = 0;
+  for (const u of all(`SELECT u.id FROM users u WHERE u.email_verified=0 AND u.created_at < ? AND u.closing_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM memberships m WHERE m.user_id=u.id AND m.role!='owner')
+      AND NOT EXISTS (SELECT 1 FROM memberships m JOIN envelopes e ON e.account_id=m.account_id WHERE m.user_id=u.id AND e.sent_at IS NOT NULL)
+      AND NOT EXISTS (SELECT 1 FROM memberships m JOIN memberships o ON o.account_id=m.account_id AND o.user_id!=m.user_id WHERE m.user_id=u.id)
+      LIMIT 200`, before)) {
+    try {
+      purgeUser(u.id);
+      n++;
+    } catch (e: any) {
+      if (e?.data?.code !== 'legal_hold') throw e;
+    }
+  }
+  return n;
 }
 
 // How long a file a signer uploaded but never attached to anything is kept.
@@ -536,6 +566,7 @@ export async function purgeClosedAccounts(): Promise<number> {
         'If you do nothing, the account is deleted on that day and you will not hear from us again.'],
       cta: { label: 'Sign in to keep my account', url: `${baseUrl()}/login` } });
   }
+  purgeUnconfirmed();
   const due = all('SELECT id, name FROM users WHERE closing_at IS NOT NULL AND closing_at < ?', now());
   for (const u of due) {
     // A login whose account holds something on legal hold is not deleted (records.ts assertMayClose): it stays
@@ -585,7 +616,8 @@ route('POST', '/me/delete', async (c) => {
   // Someone who signs in with Google or Microsoft may have no password to type. Closing is confirmed with one, so
   // they are told how to get one instead of being told that a password they never had is wrong.
   if (!hasPassword(c.user)) throw bad(`Closing an account is confirmed with your password, and this login has none yet because you sign in another way. Set one first: Settings, Security, "Email me a link to set a password". Then come back here. Nothing was changed.`, 400, { code: 'no_password' });
-  if (!checkPassword(str(b.password, 200), c.user.password_hash)) throw bad('That password is not right.');
+  rateLimit(`delete-pw:${c.user.id}`, 10, 900_000);
+  if (!await checkPassword(str(b.password, 200), c.user.password_hash)) throw bad('That password is not right.');
   const owned = all("SELECT a.* FROM accounts a JOIN memberships m ON m.account_id=a.id WHERE m.user_id=? AND m.role='owner'", c.user.id);
   for (const a of owned)
     if (get('SELECT COUNT(*) n FROM memberships WHERE account_id=?', a.id).n > 1) throw bad(`You own "${a.name}" and other people still use it. Make one of them the owner first (Settings, Team), then close your account.`);
@@ -641,11 +673,26 @@ route('POST', '/me/delete', async (c) => {
 
 // ---- The people running the service --------------------------------------------------------
 
-export const isOperator = (user: any) =>
+// An operator reaches every account through the queue and the organisation routes, so a password alone (or a mailbox
+// that can reset it) must never be enough (live-infra-01): a listed, confirmed address with two-step login switched on,
+// signed in to the app. Switching two-step login on signs every other browser out (routes-twostep.ts), so a session of
+// a login with it on has passed the second step. An API key or an embedded screen is never an operator, whoever made it.
+// staffTwoStepWaived: tests outside production may leave the second step out (tests/helpers.ts); a server started with
+// NODE_ENV=production (next start) never does.
+export const staffTwoStepWaived = () => process.env.NODE_ENV !== 'production' && process.env.STAFF_TWO_STEP === 'off';
+const listedOperator = (user: any) =>
   !!user?.email_verified && (process.env.OPERATOR_EMAILS || '').toLowerCase().split(',').map((s) => s.trim()).filter(Boolean).includes(String(user.email).toLowerCase());
-const operator = (c: Ctx) => {
-  if (!isOperator(c.user)) throw new HttpError(404, 'Not found');
+export const isOperator = (user: any, auth?: { via?: string } | null) =>
+  listedOperator(user) && (!auth || auth.via === 'session') && (twoStepOn(user) || staffTwoStepWaived());
+/** A listed operator who has not switched two-step login on yet: told so, instead of an empty 404. */
+export const operatorNeedsTwoStep = (user: any) => listedOperator(user) && !twoStepOn(user) && !staffTwoStepWaived();
+export const OPERATOR_TWO_STEP_WORDS = 'Operator pages open only with two-step login. Switch it on under Settings, Security, with an authenticator app on your phone, then open this page again.';
+export const operatorGate = (c: Ctx) => {
+  if (isOperator(c.user, c.auth)) return;
+  if (c.auth?.via === 'session' && operatorNeedsTwoStep(c.user)) throw new HttpError(403, OPERATOR_TWO_STEP_WORDS, { code: 'two_step_setup' });
+  throw new HttpError(404, 'Not found');
 };
+const operator = operatorGate;
 
 route('GET', '/operator/queue', (c) => {
   operator(c);
@@ -744,4 +791,4 @@ async function releaseHeld(accountId: string) {
 }
 
 // Used by the app shell to decide what to show.
-export const trustInfo = (c: Ctx) => ({ operator: isOperator(c.user), support_email: process.env.SUPPORT_EMAIL || null });
+export const trustInfo = (c: Ctx) => ({ operator: isOperator(c.user, c.auth), operator_needs_two_step: c.auth?.via === 'session' && operatorNeedsTwoStep(c.user), support_email: process.env.SUPPORT_EMAIL || null });

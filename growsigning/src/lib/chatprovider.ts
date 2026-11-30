@@ -70,6 +70,30 @@ export function chatProvider(env: Env = process.env): ChatProvider | null {
   return null;
 }
 
+/**
+ * OpenRouter passes each request on to one of the companies that run the model. OPENROUTER_PROVIDERS names the ones
+ * it may use (OpenRouter's own names for them, such as "fireworks" or "together", separated by commas), and
+ * OPENROUTER_PROVIDERS_COUNTRY where they run it. Unset: OpenRouter chooses among those that keep nothing.
+ */
+export const openRouterHosts = (env: Env = process.env): string[] =>
+  String(env.OPENROUTER_PROVIDERS || '').split(',').map((x) => x.trim().toLowerCase()).filter((x) => /^[a-z0-9][a-z0-9._/-]{0,40}$/.test(x)).slice(0, 5);
+/**
+ * What every request to OpenRouter says about where it may go (src/server/chat.ts modelCall): only to a company that
+ * keeps nothing of it and does not train on it (zero data retention), only to the companies in OPENROUTER_PROVIDERS
+ * when it is set, and never somewhere else instead. OpenRouter refuses a request it cannot place like that, and the
+ * help chat then answers from the built-in help. Null for any other host, which takes no such preferences.
+ */
+export function aiRouting(env: Env = process.env, style: ChatProvider['style'] = 'openrouter'): { data_collection: 'deny'; zdr: true; only?: string[]; allow_fallbacks?: false } | null {
+  if (style !== 'openrouter') return null;
+  const only = openRouterHosts(env);
+  return { data_collection: 'deny', zdr: true, ...(only.length ? { only, allow_fallbacks: false as const } : {}) };
+}
+/** The pages' words for the same rule, next to OpenRouter's name. */
+export function openRouterLine(env: Env = process.env): string {
+  const only = openRouterHosts(env), where = val(env.OPENROUTER_PROVIDERS_COUNTRY);
+  return `Every request tells OpenRouter to pass it only to a company that keeps nothing of it and does not train on it (OpenRouter's zero data retention), and to refuse it rather than send it anywhere else. What OpenRouter itself keeps of what is typed, and whether it trains on it, is set by its own terms. ${only.length ? `The model is run by ${only.join(' or ')}${where ? `, in ${where}` : ''}.` : 'Which of those companies runs the model is chosen by OpenRouter for each request, so it is not named here.'}`;
+}
+
 /** How many questions the model answers for everyone on this server in a day (UTC). 0 sends none to it. */
 export const chatDailyLimit = (env: Env = process.env): number => {
   const raw = (env.SUPPORT_CHAT_DAILY_LIMIT ?? '').trim();
@@ -102,6 +126,6 @@ export function chatPrivacyPoint(env: Env = process.env): { title: string; text:
   if (chatModelOn(env) && p && p.inside)
     return { title: "What you type into the help chat stays inside this server's network.", text: `It goes to the model ${p.model.slice(0, 80)} that the people who run this server run themselves, at ${p.host.slice(0, 80)}. ${CHAT_SENT} ${CHAT_KEPT_PAGE} ${CHAT_NOT_TRAINED}` };
   return chatModelOn(env) && p
-    ? { title: 'What you type into the help chat goes to an AI service.', text: `It goes to ${p.name}, which is listed under "Where your data is" below. ${modelLine(p)} ${CHAT_SENT} ${CHAT_KEPT_PAGE} ${chatTermsLine(p.name, p.style === 'plain')}` }
+    ? { title: 'What you type into the help chat goes to an AI service.', text: `It goes to ${p.name}, which is listed under "Where your data is" below. ${modelLine(p)} ${CHAT_SENT} ${CHAT_KEPT_PAGE} ${p.style === 'openrouter' ? openRouterLine(env) : chatTermsLine(p.name, p.style === 'plain')}` }
     : { title: 'The help chat answers from the built-in help.', text: `${boundaryRequired(env) ? 'This server keeps the help chat inside its own network, and no AI model of its own is set up for it' : 'No AI model is set up for it on this server'}, so nothing typed into it leaves the server. ${CHAT_KEPT_PAGE}` };
 }

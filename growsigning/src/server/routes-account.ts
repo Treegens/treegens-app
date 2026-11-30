@@ -1,13 +1,15 @@
-import { route, json, type Ctx } from './router.ts';
+import { route, json, type Ctx, formCapped } from './router.ts';
+import { chainStampFacts } from './auditstamp.ts';
+import { tsaUrls } from './tsa.ts';
 import { counterMe } from './counter.ts';
 import { paperOn } from './paper.ts';
 import { whatsappProvider, voiceProvider, waDailyPerAccount } from '../lib/channels.ts';
 import { adminOrgs, refuseOrgAdminRole, orgMe } from './orgs.ts';
 import { DATE_FORMATS } from '../lib/dates.ts';
 import { chosenLocale, defaultFor } from './locales.ts';
-import { all, get, run, tx } from './db.ts';
-import { bad, id, token, sha256, now, isEmail, str, rateLimit, rateWait, baseUrl, safeEqual, HttpError } from './util.ts';
-import { hashPassword, checkPassword, hasPassword, cutEarlierAccess, createSession, cookie, sessionEnd, SESSION_COOKIE } from './auth.ts';
+import { all, get, run, tx, linkKey } from './db.ts';
+import { bad, id, token, sha256, now, isEmail, str, rateLimit, rateWait, baseUrl, safeEqual, HttpError, INVITE_DAYS, hmac } from './util.ts';
+import { hashPassword, checkPassword, hasPassword, cutEarlierAccess, createSession, cookie, sessionEnd, SESSION_COOKIE, needsRehash, dummyCheck } from './auth.ts';
 import { rememberedDevice } from './twostep.ts';
 import { PROVIDER_NAMES, isProviderId, type Removed } from '../lib/signin.ts';
 import { forgetEarlierSetup, tellRemoved } from './reclaim.ts';
@@ -116,8 +118,10 @@ function ownWorkspace(userId: string, name: string, t = now()): string {
 // An invitation that this address may use right now. The same rule whichever way the person joins: signing up from
 // the invitation, signing in from it, or accepting it while signed in.
 function openInvite(tokenText: string, email: string): any {
-  const inv = tokenText ? get('SELECT i.*, a.name account_name, a.closing_at FROM invites i JOIN accounts a ON a.id=i.account_id WHERE i.token=? AND i.accepted_at IS NULL', tokenText) : null;
+  const inv = tokenText ? get('SELECT i.*, a.name account_name, a.closing_at FROM invites i JOIN accounts a ON a.id=i.account_id WHERE i.token_key=? AND i.accepted_at IS NULL', linkKey(tokenText)) : null;
   if (!inv || !sameEmail(inv.email, email)) throw bad(`This invitation cannot be used with ${email}. It was sent to another address, it was used already, or it was cancelled. Ask the person who invited you to send a new one.`);
+  // An invitation works for INVITE_DAYS: an old one (in an old copy of the database, say) never opens the team.
+  if (Date.parse(inv.created_at) < Date.now() - INVITE_DAYS * 864e5) throw bad(`This invitation is more than ${INVITE_DAYS} days old, so it cannot be used any more. Ask the person who invited you to send a new one.`, 400, { code: 'invite_expired' });
   // Whoever joined an account that is being closed would lose everything they sent when it is deleted.
   if (inv.closing_at) throw bad(closingText({ name: inv.account_name, closing_at: inv.closing_at }, 'Nobody can join it now'), 403);
   return inv;
@@ -151,7 +155,7 @@ route('POST', '/auth/signup', async (c) => {
   if (!isEmail(email)) throw bad('Enter a valid email address.');
   // No + in the address of a new login (signuprules.ts). Said before anything else about the address. Someone who
   // holds an invitation that was sent to a + address before the rule is told what to do about it.
-  if (plusInEmail(email) && b.invite && get('SELECT 1 x FROM invites WHERE token=? AND accepted_at IS NULL AND lower(email)=?', str(b.invite, 200), email)) throw bad(PLUS_INVITED_REFUSAL, 400, { code: 'plus_in_email' });
+  if (plusInEmail(email) && b.invite && get('SELECT 1 x FROM invites WHERE token_key=? AND accepted_at IS NULL AND lower(email)=?', linkKey(str(b.invite, 200)), email)) throw bad(PLUS_INVITED_REFUSAL, 400, { code: 'plus_in_email' });
   refusePlus(email);
   // An organisation that signs everyone at its domain in through its own service: the login is made there (orgsso.ts).
   signupAllowed(email);
@@ -163,7 +167,7 @@ route('POST', '/auth/signup', async (c) => {
   // The same mailbox under another spelling (dots at Gmail, googlemail) is the same person: one login.
   newAddressOk(email);
   if (phone) phoneFree(phone);
-  const made = await createLogin(c, { name, email, passwordHash: hashPassword(password), invite: b.invite, code: b.code, ref: b.ref, phone });
+  const made = await createLogin(c, { name, email, passwordHash: await hashPassword(password), invite: b.invite, code: b.code, ref: b.ref, phone });
   return { user: publicUser(made.user) };
 }, 'public');
 
@@ -214,16 +218,41 @@ export async function createLogin(c: Ctx, p: { name: string; email: string; pass
   return { user, joined: (invite?.account_name as string) || null };
 }
 
+// A browser that signed in to a login before carries a cookie that says so: an HMAC of the login's id, kept for a
+// year. It lets that browser past the count of wrong passwords per address (appsec-08). It opens nothing by itself.
+const KNOWN_COOKIE = 'ts_known';
+const knownValue = (userId: string) => hmac(`known-browser:${userId}`).slice(0, 32);
+function knownBrowser(c: Ctx, userId: string): boolean {
+  const v = readCookie(c.req, KNOWN_COOKIE) || '';
+  return v.split('.').some((x) => x.length === 32 && safeEqual(x, knownValue(userId)));
+}
+function noteKnownBrowser(c: Ctx, userId: string) {
+  const had = (readCookie(c.req, KNOWN_COOKIE) || '').split('.').filter((x) => /^[0-9a-f]{32}$/.test(x));
+  const mine = knownValue(userId);
+  const list = [mine, ...had.filter((x) => x !== mine)].slice(0, 5);
+  c.cookies.push(cookie(KNOWN_COOKIE, list.join('.'), 365 * 86400, c.secure));
+}
+
 route('POST', '/auth/login', async (c) => {
   const b = await c.body();
   const email = str(b.email, 254).trim().toLowerCase();
   rateLimit(`login:${c.ip}`, 30, 900_000);
-  rateLimit(`login:${email}`, 10, 900_000);
   // An address whose organisation signs everyone in through its own service gets no password sign-in, except the
   // owner's way back in (orgsso.ts): asked for with way_back, and decided once the password is known to be right.
   const sso = passwordAllowed(email, b.way_back === true);
   const u = get('SELECT * FROM users WHERE email=?', email);
-  if (!u || !checkPassword(str(b.password, 200), u.password_hash)) {
+  // Wrong passwords are counted, not tries: per address and internet connection, and per address. A browser that
+  // signed in to this login before (knownBrowser) is not held up by the count per address, so nobody can keep the
+  // owner out by typing wrong passwords for their address from elsewhere.
+  const known = !!u && knownBrowser(c, u.id);
+  const keys = [`login-fail:${email}:${c.ip}`, ...(known ? [] : [`login-fail:${email}`])];
+  // login:<address> is what the Google and Microsoft sign-ins count for this address (routes-signin.ts): read here, so
+  // the two ways together cannot be used to try more often.
+  if ([...keys, ...(known ? [] : [`login:${email}`])].some((k) => rateWait(k, 10))) throw new HttpError(429, 'Too many attempts. Please wait a bit and try again.');
+  // An address with no login takes as long to answer as one with a login, so the time says nothing either.
+  const right = u ? await checkPassword(str(b.password, 200), u.password_hash) : await dummyCheck(str(b.password, 200)).then(() => false);
+  if (!right) for (const k of keys) rateLimit(k, Infinity, 900_000);
+  if (!u || !right) {
     // A login with two-step login answers a wrong password as it answers the right one, with the second screen, so
     // a password cannot be found out by trying it here (twostep.ts).
     const held = holdWrongPassword(c, u, b.invite);
@@ -235,6 +264,9 @@ route('POST', '/auth/login', async (c) => {
   }
   // The one moment we hold the password: whether it is shorter than a team of theirs asks is noted (secpolicy.ts).
   notePassword(u.id, str(b.password, 200), [inviteAccount(b.invite)]);
+  // A password kept with older settings is kept again with today's (auth.ts, needsRehash).
+  if (needsRehash(u.password_hash)) run('UPDATE users SET password_hash=? WHERE id=? AND password_hash=?', await hashPassword(str(b.password, 200)), u.id, u.password_hash);
+  noteKnownBrowser(c, u.id);
   if (sso) afterPassword(c, u, sso);
   const r = await signInAs(c, u, b.invite);
   // Held for the second step: nothing about the login goes back yet, not even that the password was right.
@@ -304,14 +336,14 @@ route('POST', '/auth/logout', (c) => {
 route('POST', '/auth/verify', async (c) => {
   const b = await c.body();
   const t = str(b.token);
-  const u = t ? get('SELECT id, email_verified, password_hash FROM users WHERE verify_token=?', t) : null;
+  const u = t ? get('SELECT id, email_verified, password_hash FROM users WHERE verify_token_key=?', linkKey(t)) : null;
   if (!u) throw bad('This confirmation link is not valid any more.');
   if (u.email_verified) return { ok: true };
   if (!(c.auth?.via === 'session' && c.user.id === u.id)) {
     if (!hasPassword(u)) throw bad('This link confirms the address of a GrowSigning login. To show that the login is yours, sign in first, the same way you signed up, and then open this link again in the same browser. If you did not sign up for GrowSigning, close this page: nothing was confirmed.', 401, { code: 'sign_in_first' });
     if (b.password === undefined || b.password === null || b.password === '') throw bad('This link confirms the address of a GrowSigning login. To show that the login is yours, type the password you chose when you signed up. If you did not sign up for GrowSigning, close this page: nothing was confirmed.', 401, { code: 'password_needed' });
     rateLimit(`confirm:${u.id}`, 10, 900_000);
-    if (!checkPassword(str(b.password, 200), u.password_hash)) throw bad('That password is not right, so nothing was confirmed. Type the password you chose when you signed up, or sign in to GrowSigning first and open this link again.', 401, { code: 'password_needed' });
+    if (!await checkPassword(str(b.password, 200), u.password_hash)) throw bad('That password is not right, so nothing was confirmed. Type the password you chose when you signed up, or sign in to GrowSigning first and open this link again.', 401, { code: 'password_needed' });
   }
   run('UPDATE users SET email_verified=1 WHERE id=?', u.id);
   return { ok: true };
@@ -372,7 +404,7 @@ route('POST', '/auth/reset', async (c) => {
   await newPasswordOk(str(b.password, 200), { userId: r.user_id });
   // The check above waited for an answer: the link is looked at once more, so it still chooses one password only.
   if (!get('SELECT 1 x FROM password_resets WHERE token_hash=? AND user_id=? AND expires_at > ?', r.token_hash, r.user_id, now())) throw bad('This reset link has expired. Ask for a new one.');
-  const hash = hashPassword(str(b.password, 200));
+  const hash = await hashPassword(str(b.password, 200));
   // Opening this link shows that the address belongs to whoever is choosing the password now. If nobody had shown
   // that before, whatever else leads into the login was put there by someone who never did: it is cut off here, so
   // a stranger who made a login in this person's name does not stay in it. `disconnected` names what was removed.
@@ -515,13 +547,15 @@ route('POST', '/me/password', async (c) => {
   // Someone who signs in with Google or Microsoft has no current password to type. The first one is chosen through
   // a link sent to their address (POST /me/signin/password-link), which shows the mailbox is theirs.
   if (!hasPassword(c.user)) throw bad(`This login has no password yet. Under Settings, Security, Ways to sign in, choose "Email me a link to set a password". The link goes to ${c.user.email}.`);
-  if (!checkPassword(str(b.current, 200), c.user.password_hash)) throw bad('Your current password is not right.');
+  // Counted before the password is looked at, like every other place that asks for it (routes-bounces.ts).
+  rateLimit(`password-change-pw:${c.user.id}`, 10, 900_000);
+  if (!await checkPassword(str(b.current, 200), c.user.password_hash)) throw bad('Your current password is not right.');
   // A moment we hold the current password: whether it is shorter than a team asks is noted again (secpolicy.ts).
   notePassword(c.user.id, str(b.current, 200));
   // Before the code is asked for: a password that is refused must not use up the code that was typed with it.
   await newPasswordOk(str(b.password, 200), { userId: c.user.id });
   await needCode(c, b.code, 'change your password');
-  run('UPDATE users SET password_hash=? WHERE id=?', hashPassword(str(b.password, 200)), c.user.id);
+  run('UPDATE users SET password_hash=? WHERE id=?', await hashPassword(str(b.password, 200)), c.user.id);
   notePassword(c.user.id, str(b.password, 200));
   run('DELETE FROM sessions WHERE user_id=? AND id != ?', c.user.id, c.auth?.sessionId || '');
   record('password.changed', { c, member: c.user.id, about: ['user', c.user.id] });
@@ -959,7 +993,8 @@ route('GET', '/impact', (c) => {
 
 route('POST', '/public/verify', async (c) => {
   rateLimit(`verify:${c.ip}`, 60, 3600_000);
-  const form = await c.req.formData().catch(() => null);
+  // Read no more than the largest file it takes, whatever the request says (router.ts).
+  const form = await formCapped(c.req, 41_000_000);
   const file = form?.get('file');
   if (!file || typeof file === 'string') throw bad('Choose a PDF to verify.');
   if (file.size > 40_000_000) throw bad('That file is too large.');
@@ -981,6 +1016,9 @@ route('POST', '/public/verify', async (c) => {
     // own_copy: the file is the completed copy made for one person, holding only their files and the certificate.
     match: true, hash, ...(ownOf ? { own_copy: true } : {}), envelope: { id: e.id, subject: ownOf ? subjectOfCopy(hash, loadEnvelope) : e.subject, completed_at: e.completed_at, sender: e.sender, disputed_at: e.disputed_at || null, ...(e.disputed_at ? disputeFacts(e.id) : {}) }, chain,
     signers: all("SELECT name, email, role, completed_at FROM recipients WHERE envelope_id=? AND role != 'cc' ORDER BY routing_order, position", e.id).map((r) => ({ ...r, email: mask(r.email) })),
+    // The time stamp over the chain head at completion, as the sender's page shows it (auditstamp.ts). On a server
+    // that time-stamps every record, a completed record with none is said as a warning, never passed over in silence.
+    record_stamp: chainStampFacts(e.id, chain.ok) ?? (tsaUrls().length ? { missing: 'No time stamp over this record is kept here, though this server time-stamps the record of every document it completes. A document completed before that began has none. For any other, treat this as a warning that the record may have been changed.' } : null),
     seal,
   };
 }, 'public');

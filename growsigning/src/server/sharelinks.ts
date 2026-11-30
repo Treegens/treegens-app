@@ -13,7 +13,7 @@ import { get, all, run, tx } from './db.ts';
 import { bad, baseUrl, hmac, now, HttpError } from './util.ts';
 import { posesAs, lureIn } from './fakenotice.ts';
 import { audit, senderOf, formPageRefusal, type Actor } from './envelopes.ts';
-import { requestCode, checkCode, passCookie } from './signercode.ts';
+import { requestCode, checkCode, passCookie, shareWrongTries, shareStopped, SHARE_WRONG_MAX } from './signercode.ts';
 import { showsTrees } from './tenantpolicy.ts';
 import { treesInInvite } from './impact.ts';
 import { listName } from '../lib/docname.ts';
@@ -219,8 +219,11 @@ function picked(name: string, key: unknown): { e: any; r: any } {
 const viaLink = (r: any) => ({ ...r, verify: 'email_code', code_via: 'share' });
 
 /** Sends the picked person a code, to the address the sender gave. The answer never holds the code or the address. */
+const STOPPED = 'This link no longer opens for this person, after too many wrong codes. Use the link in the email you were sent, or ask whoever sent you the document.';
+
 export async function shareCode(name: string, key: unknown, actor: Actor) {
   const { e, r } = picked(name, key);
+  if (shareWrongTries(viaLink(r)) >= SHARE_WRONG_MAX) throw bad(STOPPED, 423, { code: 'share_stopped' });
   const sender = senderOf(e)?.name || 'the sender';
   try {
     await requestCode(e, viaLink(r), actor);
@@ -240,7 +243,16 @@ export async function shareCode(name: string, key: unknown, actor: Actor) {
 /** Checks the code. Right: the address of that person's own signing page, and what their browser is given. */
 export async function shareCheck(name: string, key: unknown, typed: unknown, actor: Actor, secure: boolean): Promise<{ url: string; cookies: string[] }> {
   const { e, r } = picked(name, key);
-  await checkCode(e, viaLink(r), typed, actor);
+  if (shareWrongTries(viaLink(r)) >= SHARE_WRONG_MAX) throw bad(STOPPED, 423, { code: 'share_stopped' });
+  try {
+    await checkCode(e, viaLink(r), typed, actor);
+  } catch (err) {
+    if (shareWrongTries(viaLink(r)) >= SHARE_WRONG_MAX) {
+      await shareStopped(e, r, name);
+      throw bad(STOPPED, 423, { code: 'share_stopped' });
+    }
+    throw err;
+  }
   audit(e.id, actor, 'Share link: opened', `${r.name} came in through share link /${name} with the code sent to their address.`);
   // Someone the sender also asks for a one-time code by email on the signing page has just typed one from that
   // same mailbox: this browser is not asked a second time.

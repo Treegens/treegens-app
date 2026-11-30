@@ -1,4 +1,5 @@
 'use client';
+import Link from 'next/link';
 import { useState, type FormEvent } from 'react';
 import { api, useLoad, fmtDate, oops, toast } from '@/components/ui';
 import { Tickets } from './tickets';
@@ -101,6 +102,8 @@ function BillingTools() {
 export default function Operator() {
   const me = useMe();
   const [q, reload, error] = useLoad(() => api('/operator/queue'));
+  // A listed operator without two-step login is told what to do (OPERATOR_TWO_STEP_WORDS in src/server/routes-trust.ts).
+  if (error && (me as any)?.operator_needs_two_step) return <div className="card center"><h2>Switch on two-step login first</h2><p className="muted">{String(error?.message || error)}</p><p><Link className="btn primary" href="/app/settings?tab=security#two-step">Open Settings, Security</Link></p></div>;
   if (error) return <div className="card center"><h2>Not available</h2><p className="muted">This page is for the team that runs GrowSigning.</p></div>;
   if (!q) return <div className="muted">Loading…</div>;
   const act = (p: Promise<any>, msg: string) => p.then(() => (toast(msg), reload())).catch(oops);

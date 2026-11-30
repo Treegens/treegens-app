@@ -1,5 +1,5 @@
 import { route, type Ctx } from './router.ts';
-import { all, get, run, tx } from './db.ts';
+import { all, get, run, tx, linkKey } from './db.ts';
 import { bad, id, token, sha256, now, rateLimit, baseUrl, safeEqual, str, HttpError } from './util.ts';
 import { cookie, readCookie, hasPassword, cutEarlierAccess, NO_PASSWORD } from './auth.ts';
 import { sendMail } from './mail.ts';
@@ -54,7 +54,7 @@ function begin(c: Ctx, p: Provider, o: { mode: 'login' | 'signup' | 'connect'; i
     sha256(state), p.id, nonce, verifier, o.mode, o.invite || null, o.code || null, o.next || null, o.userId || null, new Date(Date.now() + SIGNIN_MINUTES * 60_000).toISOString());
   c.cookies.push(cookie(stateCookie(c), state, SIGNIN_MINUTES * 60, c.secure));
   // Someone who comes from an invitation is offered the account with the invited address first.
-  const hint = o.invite ? get('SELECT email FROM invites WHERE token=? AND accepted_at IS NULL', o.invite)?.email : null;
+  const hint = o.invite ? get('SELECT email FROM invites WHERE token_key=? AND accepted_at IS NULL', linkKey(o.invite))?.email : null;
   return authorizeUrl(p, { state, nonce, verifier, redirectUri: redirectUri(p), loginHint: hint || undefined });
 }
 
@@ -143,7 +143,7 @@ function fail(row: any, p: Provider, code: SignInError, email = ''): Response {
   if (row?.user_id) return redirect(`/app/settings?tab=security&${q}`);
   if (row?.invite) q.set('invite', row.invite);
   // The sign-up form shows the invited address and does not let it be changed, so it goes back with the invitation.
-  const address = email || (row?.invite ? get('SELECT email FROM invites WHERE token=?', row.invite)?.email : '');
+  const address = email || (row?.invite ? get('SELECT email FROM invites WHERE token_key=?', linkKey(row.invite))?.email : '');
   if (address) q.set('email', address);
   if (row?.code) q.set('code', row.code);
   if (row?.next) q.set('next', row.next);

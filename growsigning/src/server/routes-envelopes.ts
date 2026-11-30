@@ -2,14 +2,16 @@
 import { limitedPeople } from './visibility.ts';
 import { can } from './perm.ts';
 import { route, json, pdfResponse, type Ctx } from './router.ts';
-import { all, get, run, tx, saveBlob, readBlob } from './db.ts';
+import { all, get, run, tx, saveBlob, readBlob, scrubDeleted } from './db.ts';
 // Send later ("send_at" on POST /envelopes/:id/send) and what a send by hand clears (timing.ts).
 import { scheduleSend, clearSchedule } from './timing.ts';
 // A person who sends something new from the app has given their phone number (signuprules.ts).
 import { phoneBeforeSend } from './signuprules.ts';
 import { bad, id, token, now, str, rateLimit, rateWait, isEmail, baseUrl, sha256, HttpError } from './util.ts';
 import { inspectPdf, imageToPdf, imagesToPdf } from './pdf.ts';
-import { extractPages, textOf } from './text.ts';
+import { textOf } from './text.ts';
+import { formCapped } from './router.ts';
+import { assertSafePdf } from './pdfprobe.ts';
 import { sendMail } from './mail.ts';
 import { creditsEnabled, available, isChargeable } from './credits.ts';
 import {
@@ -81,7 +83,8 @@ import { assertStampsAllowed, saveFormLimits, formLimitClosed } from './switches
 // ---- Files ---------------------------------------------------------------------------------
 
 export async function storeUpload(c: Ctx, accountId: string | null) {
-  const form = await c.req.formData().catch(() => null);
+  // Read only up to a little over the 25 MB a file may be, whatever the request says (router.ts, formCapped).
+  const form = await formCapped(c.req, 27_000_000);
   // Several "file" parts in one upload are the pages of one paper document, photographed one after the other. They
   // become one document, a page for each picture, in the order they were sent. That only works for pictures.
   const parts = (form?.getAll('file') || []).filter((f): f is File => typeof f !== 'string');
@@ -108,6 +111,10 @@ export async function storeUpload(c: Ctx, accountId: string | null) {
     }
     bytes = await imagesToPdf(pictures);
   } else if (!isPdf) bytes = await imageToPdf(bytes, isPng ? 'image/png' : 'image/jpeg');
+  // A PDF from outside is read first in a worker with limits on memory, time and how much it unpacks to, so one
+  // small file cannot stall or crash the server for everyone (pdfprobe.ts). Pictures made into a PDF just above are
+  // a file this server wrote. The words come from the same reading.
+  const probed = isPdf ? await assertSafePdf(bytes, { text: !!accountId }) : null;
   const info = await inspectPdf(bytes);
   if (info.pages > 500) throw bad('That document has more than 500 pages. Split it into smaller documents and add them one by one.');
   const fid = id('fil');
@@ -115,7 +122,7 @@ export async function storeUpload(c: Ctx, accountId: string | null) {
   // downloaded file are called after (src/lib/docname.ts).
   const name = nameFromFile(str(file.name, 200).replace(KNOWN_EXT, '')) || 'Document';
   // Text is kept for the sender's own search. Files uploaded by signers are not indexed.
-  const read = isPdf && accountId ? await extractPages(bytes) : [];
+  const read = isPdf && accountId ? probed || [] : [];
   const text = textOf(read);
   // A page with no text is almost always a picture of a page, a scan or a photo: it cannot be searched, and a screen
   // reader cannot read it. A PNG or JPEG is always one. In a PDF every page is looked at, so a scanned page among
@@ -507,6 +514,7 @@ route('DELETE', '/envelopes/:id', (c) => {
   });
   // The uploaded documents stay: they are files of the account and other envelopes may use them.
   removeUnusedBlobs(shas);
+  scrubDeleted(); // nothing of it is left in the database file or its write-ahead log (db.ts)
 });
 
 // Puts an envelope its sender removed from their lists back where it was: in the sender's lists, the search, the
@@ -653,7 +661,9 @@ route('POST', '/envelopes/:id/recipient-view', async (c) => {
   const first = run(`UPDATE recipients SET link_issued_at=? WHERE id=? AND (link_issued_at IS NULL OR link_issued_at < ?
     OR link_issued_at <= COALESCE((SELECT MAX(retired_at) FROM retired_tokens WHERE recipient_id=recipients.id), ''))`,
     now(), r.id, new Date(Date.now() - 864e5).toISOString()).changes;
-  if (first) audit(e.id, c.actor, 'Signing link issued', labelOf(r));
+  // Every person or key that asks gets a line of their own at least once a day, so the record names each of them.
+  const seen = !first && get("SELECT 1 x FROM audit WHERE envelope_id=? AND action='Signing link issued' AND actor=? AND detail=? AND at>?", e.id, c.actor.name, labelOf(r), new Date(Date.now() - 864e5).toISOString());
+  if (first || !seen) audit(e.id, c.actor, 'Signing link issued', labelOf(r));
   return { url: framed || signUrl(r) };
 });
 

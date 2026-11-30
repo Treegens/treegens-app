@@ -133,7 +133,7 @@ route('POST', '/ops/acrobat-check/result', async (c) => {
 // ---- The operator card -------------------------------------------------------------------------------------------
 
 const operator = (c: Ctx) => {
-  if (!isOperator(c.user)) throw hidden();
+  if (!isOperator(c.user, c.auth)) throw hidden();
 };
 
 route('GET', '/operator/acrobat-check', (c) => {

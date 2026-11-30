@@ -1,4 +1,4 @@
-import { all, get, run, tx } from './db.ts';
+import { all, get, run, tx, linkKey } from './db.ts';
 import { bad, id, token, now, isEmail, str, baseUrl, checkCode, sha256 } from './util.ts';
 import { sendMail, type MailStatus } from './mail.ts';
 import { audit, loadEnvelope, notifySender, senderOf, emailRefusal, notOpen, declineRecipient, type Actor } from './envelopes.ts';
@@ -500,7 +500,7 @@ export async function groupsCorrected(before: any, write: (e: any, r: any, kind:
 // ---- The link of one member -------------------------------------------------------------------------------------
 
 /** The member a signing link belongs to, or null when it is not a member's link. */
-export const memberOf = (tok: string): any => get('SELECT * FROM recipient_members WHERE token=?', tok);
+export const memberOf = (tok: string): any => get('SELECT * FROM recipient_members WHERE token_key=?', linkKey(tok));
 
 // What each state of a member's link may do. Everything else is refused in words.
 //   open:    nobody has taken the document on. Reading it and agreeing (which takes it on) are open to every member.

@@ -66,6 +66,104 @@ export const SEALED_COLUMNS: { table: string; column: string; where?: string }[]
   { table: 'support_messages', column: 'body' },
   { table: 'form_drafts', column: 'answers' },
 ];
+
+/**
+ * Links and keys that open something by themselves: a signing link, an invitation, an email confirmation link. Each
+ * is sealed like the columns above, so a copy of the database without the key holds no link that works. The server
+ * finds a row by a fingerprint kept beside it, in "<column>_key": the SHA-256 of the readable value (linkKey). The
+ * values are 256-bit random tokens, so the fingerprint cannot be turned back into the link. The database itself
+ * keeps both right on every write (installSealTriggers), so no code that writes a link can forget it.
+ */
+export const LINK_COLUMNS: { table: string; column: string }[] = [
+  { table: 'recipients', column: 'token' },
+  { table: 'recipient_members', column: 'token' },
+  { table: 'delegate_links', column: 'token' },
+  { table: 'delegate_links', column: 'for_token' },
+  { table: 'retired_tokens', column: 'token' },
+  { table: 'invites', column: 'token' },
+  { table: 'users', column: 'verify_token' },
+];
+/**
+ * Columns the database seals by itself on every write (installSealTriggers), for values written from many places:
+ * links and codes in the copies of emails and texts, access codes, secrets that sign or log in, and private words
+ * nobody searches for by SQL. Code reads them opened like every sealed value (get and all in db.ts).
+ */
+export const AUTO_SEALED: { table: string; column: string }[] = [
+  { table: 'emails', column: 'link' },
+  { table: 'texts', column: 'body' },
+  { table: 'texts', column: 'to_phone' },
+  { table: 'wa_messages', column: 'body' },
+  { table: 'wa_messages', column: 'params' },
+  { table: 'wa_messages', column: 'to_phone' },
+  { table: 'recipients', column: 'access_code' },
+  { table: 'recipients', column: 'note' },
+  { table: 'recipients', column: 'phone' },
+  { table: 'envelopes', column: 'message' },
+  { table: 'envelopes', column: 'void_reason' },
+  { table: 'users', column: 'two_step_secret' },
+  { table: 'users', column: 'two_step_new_secret' },
+  { table: 'users', column: 'two_step_codes' },
+  { table: 'two_step_pending', column: 'invite' },
+  { table: 'webhooks', column: 'secret' },
+  { table: 'clickwraps', column: 'secret' },
+  { table: 'webhook_deliveries', column: 'body' },
+  { table: 'disputes', column: 'detail' },
+  { table: 'abuse_reports', column: 'detail' },
+  { table: 'bulk_lists', column: 'csv' },
+  { table: 'bulk_rows', column: 'fill' },
+  { table: 'imported_records', column: 'data' },
+  { table: 'custom_values', column: 'value' },
+];
+SEALED_COLUMNS.push(...LINK_COLUMNS, ...AUTO_SEALED);
+
+/** The fingerprint a link is found by: "<column>_key" of a LINK_COLUMNS row. */
+export const linkKey = (v: unknown): string => crypto.createHash('sha256').update(`link:${String(v ?? '')}`).digest('hex');
+
+/**
+ * Makes the database seal LINK_COLUMNS and AUTO_SEALED on every insert and update, and keep the fingerprint of each
+ * link. Needs the SQL functions of registerSql on the same connection. Safe to run at every start.
+ */
+export function installSealTriggers(d: any) {
+  const cols = (t: string) => new Set(d.prepare(`PRAGMA table_info(${t})`).all().map((c: any) => c.name));
+  for (const c of LINK_COLUMNS) {
+    const have = cols(c.table);
+    if (!have.size || !have.has(c.column)) continue;
+    const key = `${c.column}_key`;
+    if (!have.has(key)) d.exec(`ALTER TABLE ${c.table} ADD COLUMN ${key} TEXT`);
+    d.exec(`CREATE INDEX IF NOT EXISTS ${c.table}_${key} ON ${c.table}(${key})`);
+    const body = `UPDATE ${c.table} SET ${key}=link_key(NEW.${c.column}), ${c.column}=col_seal_if('${c.table}.${c.column}', NEW.${c.column}) WHERE rowid=NEW.rowid;`;
+    d.exec(`DROP TRIGGER IF EXISTS colseal_${c.table}_${c.column}_i; CREATE TRIGGER colseal_${c.table}_${c.column}_i AFTER INSERT ON ${c.table} WHEN NEW.${c.column} IS NOT NULL BEGIN ${body} END;`);
+    d.exec(`DROP TRIGGER IF EXISTS colseal_${c.table}_${c.column}_u; CREATE TRIGGER colseal_${c.table}_${c.column}_u AFTER UPDATE OF ${c.column} ON ${c.table} WHEN NEW.${c.column} IS NOT OLD.${c.column} BEGIN ${body} END;`);
+    // Rows from before the fingerprint, and rows a link was taken from (NULL).
+    d.exec(`UPDATE ${c.table} SET ${key}=link_key(${c.column}) WHERE ${c.column} IS NOT NULL AND ${key} IS NULL`);
+  }
+  for (const c of AUTO_SEALED) {
+    const have = cols(c.table);
+    if (!have.size || !have.has(c.column)) continue;
+    const when = `col_wants_seal(NEW.${c.column})`;
+    const body = `UPDATE ${c.table} SET ${c.column}=col_seal_if('${c.table}.${c.column}', NEW.${c.column}) WHERE rowid=NEW.rowid;`;
+    d.exec(`DROP TRIGGER IF EXISTS colseal_${c.table}_${c.column}_i; CREATE TRIGGER colseal_${c.table}_${c.column}_i AFTER INSERT ON ${c.table} WHEN ${when} BEGIN ${body} END;`);
+    d.exec(`DROP TRIGGER IF EXISTS colseal_${c.table}_${c.column}_u; CREATE TRIGGER colseal_${c.table}_${c.column}_u AFTER UPDATE OF ${c.column} ON ${c.table} WHEN ${when} BEGIN ${body} END;`);
+  }
+}
+/** True when a value should be sealed now: there is a key, it is text, and it is not a sealed value that opens. */
+function wantsSeal(v: unknown, label = 'a sealed column'): boolean {
+  if (typeof v !== 'string' || !v) return false;
+  if (!colKeys().current) {
+    if (!isSealed(v)) refuseWithoutKey(label);
+    return false;
+  }
+  if (!isSealed(v)) return true;
+  const p = parseSealed(v);
+  // A value copied by SQL under a key this server was not given is left exactly as it is (colsweep.ts counts it).
+  if (p && !colKeys().byId.has(p.keyId)) return false;
+  try {
+    openStrict(v);
+    return false;
+  } catch {
+    return true; // looks sealed but is not one: it came from a person, and seal() takes its marker away
+  }
+}
 const CLEAR_FIELD_TYPES = new Set(['attachment', 'stamp']);
 
 const g = globalThis as any;
@@ -105,7 +203,21 @@ export function seal<T>(label: string, value: T): T | string {
   const s = /[\u0000\u0001]/.test(value) ? value.replace(/[\u0000\u0001]/g, '') : value;
   if (!s) return s;
   const k = colKeys().current;
+  if (!k) refuseWithoutKey(label);
   return k ? sealWith(label, s, k) : s;
+}
+
+// Fail closed: a production server whose database was ever written with a key never writes a private value readable
+// because the key went missing (a renamed setting, a copy of the service without its secrets). It refuses instead,
+// like the file store does (filestore.ts). The database says whether a key was ever used (once_done, db.ts).
+const NO_KEY = 'We cannot save this at the moment: the key this server encrypts its records with is missing from its settings, so nothing was saved and nothing was written readable. This is a fault on our side, and it is in the server log for the people who run this server. Please try again later.';
+export function noteKeyUsed(was: boolean) {
+  g.__tscolkeyused = was;
+}
+function refuseWithoutKey(label: string) {
+  if (!g.__tscolkeyused || process.env.NODE_ENV !== 'production') return;
+  console.error(`[database] FILE_ENCRYPTION_KEY is not set, but this database was written with one. A value for ${label} was refused rather than stored readable. Put the key back and restart.`);
+  throw new HttpError(503, NO_KEY, { code: 'data_locked' });
 }
 /** For fields.value and fields.prefill: the id of a file (attachment) or of a stamp picture stays readable. */
 export const sealField = <T>(type: string | null | undefined, value: T, column: 'value' | 'prefill' = 'value'): T | string =>
@@ -201,6 +313,14 @@ export function openRow<T extends Record<string, any>>(r: T): T {
 /** The SQL functions col_find(x) and col_replace(x, find, with), on one database connection. */
 export function registerSql(d: any) {
   d.function('col_find', { deterministic: false }, (v: unknown) => findValue(v) as any);
+  // For installSealTriggers: whether to seal, the sealed value, and the fingerprint of a link (of its readable value).
+  d.function('col_wants_seal', { deterministic: false }, (v: unknown) => (wantsSeal(v) ? 1 : 0));
+  d.function('col_seal_if', { deterministic: false }, (label: unknown, v: unknown) => (wantsSeal(v, String(label)) ? (seal(String(label), v) as any) : v));
+  d.function('link_key', { deterministic: false }, (v: unknown) => {
+    if (v === null || v === undefined) return null;
+    const open = findValue(v);
+    return open === null || open === undefined ? null : linkKey(open);
+  });
   d.function('col_replace', { deterministic: false }, (v: unknown, find: unknown, to: unknown) => {
     if (typeof v !== 'string' || typeof find !== 'string' || !find) return v as any;
     if (!isSealed(v)) return v.split(find).join(String(to ?? ''));

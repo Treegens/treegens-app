@@ -2,7 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { storeFile, readStored } from './filestore.ts';
-import { openRow, registerSql } from './colcrypt.ts';
+import { openRow, registerSql, installSealTriggers, colKeys, noteKeyUsed } from './colcrypt.ts';
+// Links are found by a fingerprint of the link, never by the link itself (LINK_COLUMNS in colcrypt.ts).
+export { linkKey } from './colcrypt.ts';
 import { PRICING } from '../lib/impact.ts';
 
 // SQLite via Node's built-in driver: no native build step, one file on disk.
@@ -2069,15 +2071,64 @@ export function db(): any {
     const dir = dataDir();
     fs.mkdirSync(path.join(dir, 'blobs'), { recursive: true });
     const { DatabaseSync } = (process as any).getBuiltinModule('node:sqlite');
-    const d = new DatabaseSync(path.join(dir, 'sign.db'));
-    d.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
+    const file = path.join(dir, 'sign.db');
+    const d = new DatabaseSync(file);
+    // secure_delete: what is deleted is overwritten with zeros in the file, so a deleted document, person or login
+    // cannot be read back from the free space of the database (or from a copy of the disk made after the deletion).
+    d.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON;');
+    // Only the server's own user reads the database and its write-ahead files.
+    for (const f of [file, `${file}-wal`, `${file}-shm`]) {
+      try {
+        if (fs.existsSync(f)) fs.chmodSync(f, 0o600);
+      } catch {}
+    }
     registerSql(d); // col_find and col_replace for values kept encrypted (src/server/colcrypt.ts)
     d.exec(SCHEMA);
     migrate(d);
+    installSealTriggers(d); // links, codes and secrets sealed on every write (src/server/colcrypt.ts)
+    // Whether this database was ever written with a key: a production server then refuses to write private values
+    // readable when the key is missing (colcrypt.ts refuseWithoutKey).
+    d.exec('CREATE TABLE IF NOT EXISTS once_done (name TEXT PRIMARY KEY, at TEXT NOT NULL)');
+    if (colKeys().current) d.prepare("INSERT OR IGNORE INTO once_done (name, at) VALUES ('column_key_used', ?)").run(new Date().toISOString());
+    noteKeyUsed(!!d.prepare("SELECT 1 x FROM once_done WHERE name='column_key_used'").get());
     sweepLeftoverNotes(d);
+    clearOldFreeSpace(d, file);
     g.__tsdb = d;
   }
   return g.__tsdb;
+}
+
+/**
+ * Once, for a database from before secure_delete was on: what was deleted before then may still sit in the free pages
+ * of the file. VACUUM writes the file again without them. Skipped (with a line in the log) for a very large file,
+ * where the runbook's backup and restore does the same without stopping the server for long.
+ */
+function clearOldFreeSpace(d: any, file: string) {
+  if (d.prepare("SELECT 1 x FROM once_done WHERE name='free_space_cleared'").get()) return;
+  try {
+    const free = Number(d.prepare('PRAGMA freelist_count').get()?.freelist_count || 0);
+    if (free > 0) {
+      if (fs.statSync(file).size > 2 * 1024 ** 3) {
+        console.error('[database] The database file is over 2 GB, so its free space was not cleared at start. Deleted data may still be in it until a backup is restored (docs/runbooks.md).');
+        return;
+      }
+      d.exec('VACUUM');
+    }
+    d.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    d.prepare("INSERT OR IGNORE INTO once_done (name, at) VALUES ('free_space_cleared', ?)").run(new Date().toISOString());
+  } catch (e: any) {
+    console.error('[database] could not clear the free space of the database file', e?.message);
+  }
+}
+
+/**
+ * After a deletion for good (a login, an envelope, the retention timer): the zeroed pages are copied over the old
+ * ones in sign.db and the write-ahead log is emptied, so nothing deleted is left in either file.
+ */
+export function scrubDeleted() {
+  try {
+    db().exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  } catch {}
 }
 
 const norm = (p: any[]) => p.map((v) => (v === undefined ? null : typeof v === 'boolean' ? (v ? 1 : 0) : v));
@@ -2113,14 +2164,36 @@ export function readBlob(sha: string): Buffer {
   return readStored(path.join(dataDir(), 'blobs'), sha);
 }
 
-// Server secret used for HMACs. Set APP_SECRET in production; otherwise one is generated and kept in the data dir.
+// Server secret used for HMACs. Set APP_SECRET in production; otherwise one is generated and kept in the data dir,
+// where it sits next to the data it protects and goes into every copy of the disk (secretWarning says so).
 export function secret(): string {
-  if (process.env.APP_SECRET) return process.env.APP_SECRET;
+  if (process.env.APP_SECRET) {
+    if (!g.__tssecretfile) {
+      g.__tssecretfile = true;
+      // The file is not needed once the same value is a setting: it is removed, so copies of the disk made from now on
+      // do not hold it. A file with another value is left alone (someone may be in the middle of changing it).
+      try {
+        const f = path.join(dataDir(), 'secret');
+        if (fs.existsSync(f) && fs.readFileSync(f, 'utf8').trim() === process.env.APP_SECRET.trim()) {
+          fs.rmSync(f);
+          console.error('[config] APP_SECRET is set to the value that was kept in DATA_DIR/secret, so that file was removed.');
+        }
+      } catch {}
+    }
+    return process.env.APP_SECRET;
+  }
   if (!g.__tssecret) {
     db();
     const f = path.join(dataDir(), 'secret');
     if (!fs.existsSync(f)) fs.writeFileSync(f, crypto.randomBytes(32).toString('hex'), { mode: 0o600 });
     g.__tssecret = fs.readFileSync(f, 'utf8').trim();
+    const w = secretWarning();
+    if (w) console.error(`\n[config] ${w}\n`);
   }
   return g.__tssecret;
+}
+/** What the server says when its secret is a file in DATA_DIR on a production server. Null when all is well. */
+export function secretWarning(): string | null {
+  if (process.env.APP_SECRET || process.env.NODE_ENV !== 'production') return null;
+  return 'APP_SECRET is not set, so the secret that checks one-time codes, cookies and the security record is the file DATA_DIR/secret, on the same disk as the data and in every copy of it. Copy the value of that file into the APP_SECRET setting and restart: the file is then removed and nothing else changes.';
 }

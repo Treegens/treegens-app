@@ -348,7 +348,7 @@ test('over https the cookies of a sign-in are ones only this host can have set, 
   const note = back.set.find((s: string) => s.startsWith('__Host-sg_signin_note='))!;
   assert.match(note, /; Secure/);
   assert.doesNotMatch(note, /HttpOnly/, 'the landing page has to read it');
-  assert.match(back.set.find((s: string) => s.startsWith('ts_session='))!, /HttpOnly.*Secure/);
+  assert.match(back.set.find((s: string) => s.startsWith('__Host-ts_session='))!, /HttpOnly.*Secure/, 'the session cookie too (live-infra-11)');
   assert.equal((await whoIs(c)).email, 'hosty@gmail.com');
 
   // Opened under another host name (www, say): the state cookie would never come back to the address the provider

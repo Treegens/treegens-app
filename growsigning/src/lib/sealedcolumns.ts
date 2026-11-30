@@ -13,13 +13,18 @@ export const SEALED_WORDS = [
   'copies of the emails that were sent',
   'decline reasons',
   'help messages, their replies and the chats attached to them',
+  'signing links, team invitations, email confirmation links and access codes (found by a fingerprint, so a copy of the database holds no working link)',
+  'two-step login secrets and the fingerprints of recovery codes, and the secrets that sign webhooks and click-to-agree links',
+  'cover messages of envelopes, private notes to signers and reasons for voiding',
+  'phone numbers of signers, and copies of text and WhatsApp messages',
+  'lists for sending to many, imported records, custom field values, what people wrote in disputes and reports, and webhook deliveries',
 ];
 
 /** Kept readable in the database whatever the setting. Search, sending mail and joining records need them. */
 export const CLEAR_WORDS = [
-  'names, email addresses and phone numbers of the people on a document (the phone number of a login is encrypted, see above)',
-  'subjects and messages of envelopes, names of documents and folders, and who each email went to with its subject',
+  'names and email addresses of the people on a document',
+  'subjects of envelopes, names of documents and folders, and who each email went to with its subject',
   'ids and fingerprints of files',
   'audit trails, with the IP addresses and browsers they record and what they repeat, such as a decline reason',
-  'copies of text and WhatsApp messages, click-to-agree terms and who accepted them, custom fields, contacts, signing groups, plans and payments',
+  'the security record of each account, click-to-agree terms and who accepted them, contacts, signing groups, plans and payments',
 ];

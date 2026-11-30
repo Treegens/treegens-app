@@ -84,7 +84,7 @@ route('GET', '/sign/:token/away', (c) => {
 // For /app/operator: whether this server looks new passwords up in the list of leaked ones, and if not, why. Only
 // "off" is drawn there (one line), so a server with the check on shows nothing new.
 route('GET', '/operator/leak-check', (c) => {
-  if (!isOperator(c.user)) throw bad('Not found', 404);
+  if (!isOperator(c.user, c.auth)) throw bad('Not found', 404);
   const on = pwnedOn();
   return { on, why: on ? null : switchedOff().some((s) => s.id === 'pwned') ? 'outside_calls' : 'setting' };
 });

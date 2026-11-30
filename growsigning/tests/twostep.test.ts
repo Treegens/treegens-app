@@ -341,7 +341,7 @@ test('changing the password, the email address or the second step itself asks fo
   assert.equal(wrongCode.status, 401);
   assert.match(wrongCode.data.error, /^That code is not right, so nothing was changed/);
   assert.equal((await c.post('/me/password', { current: PW, password: 'a brand new password', code: code(secret) })).status, 200);
-  db.run('UPDATE users SET password_hash=? WHERE email=?', (await import('../src/server/auth.ts')).hashPassword(PW), email);
+  db.run('UPDATE users SET password_hash=? WHERE email=?', await (await import('../src/server/auth.ts')).hashPassword(PW), email);
   const mv = await c.post('/me/email', { email: `new.${email}`, password: PW });
   assert.equal(mv.status, 403);
   assert.equal(mv.data.code, 'code_needed');

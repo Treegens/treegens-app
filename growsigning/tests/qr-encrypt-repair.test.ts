@@ -214,8 +214,9 @@ test('five envelopes whose signed PDF cannot be made never hold up the others: t
   const wf = await uploadWith(jo, 'Waits for storage');
   const w = await envelopeWith(jo, wf, 'wait@timer.example', 'Waits for storage');
   assert.equal((await jo.post(`/envelopes/${w.id}/send`)).status, 200);
+  const wlink = tokenFor(w.id, 'wait@timer.example'); // read before the key changes: links are kept sealed
   setKeys(K2);
-  assert.equal((await signAll(w.id, 'wait@timer.example')).status, 200);
+  assert.equal((await signAll(w.id, 'wait@timer.example', {}, wlink)).status, 200);
   assert.deepEqual(finalOf(w.id), { final_sha256: null, final_tries: 0, final_told_at: null });
   // Nothing is tried while storing is stopped.
   const before = stuck.map((s) => finalOf(s.id).final_tries);

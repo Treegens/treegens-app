@@ -150,14 +150,15 @@ export async function lookupEnvelope(envelopeId: string): Promise<any> {
 
 // ---- The completed copy ------------------------------------------------------------------------------------------
 
-export type CopyState = 'attached' | 'too-large' | 'not-ready';
+// 'link-only': the person's link needs an access code or a one-time code, so the PDF is not put in their inbox.
+export type CopyState = 'attached' | 'too-large' | 'not-ready' | 'link-only';
 
 // Said in every email that a document is complete: the fingerprint of the signed PDF, so each person holds a
 // reference of their own that does not depend on this service or on the other side, and where to check a file or a
 // printed copy. Only once the PDF exists: when it is still being made, the email says that instead.
 export function fingerprintLines(e: any, copy: CopyState): string[] {
   if (copy === 'not-ready' || !e.final_sha256) return [];
-  return [`${copy === 'attached' ? 'The signed PDF attached to this email' : 'The signed PDF (too large to attach, so it is at the link below)'} has this SHA-256 fingerprint: ${e.final_sha256}. Keep it with your copy. Anyone can check a file against it at ${baseUrl()}/verify, and whoever has a printed copy can look the document up there by its envelope ID, ${e.id}.`];
+  return [`${copy === 'attached' ? 'The signed PDF attached to this email' : copy === 'link-only' ? 'The signed PDF (not attached, because your link asks for a code first: it is at the link below)' : 'The signed PDF (too large to attach, so it is at the link below)'} has this SHA-256 fingerprint: ${e.final_sha256}. Keep it with your copy. Anyone can check a file against it at ${baseUrl()}/verify, and whoever has a printed copy can look the document up there by its envelope ID, ${e.id}.`];
 }
 
 // What became of the email with the completed copy, for each person, in the envelope's record. The mail server
@@ -165,7 +166,7 @@ export function fingerprintLines(e: any, copy: CopyState): string[] {
 // envelopes.ts ("Email could not be sent yet", then "Email sent" or "Email could not be sent"), like every email.
 export function noteCopyMailed(e: any, r: { name: string; email: string; sender?: boolean }, copy: CopyState, how: MailStatus) {
   const who = `${r.sender ? 'the sender, ' : ''}${r.name} <${r.email}>`;
-  const what = copy === 'attached' ? 'with the signed PDF attached' : copy === 'too-large' ? 'with a link to the signed PDF, which was too large to attach' : 'with a link to the completed document, as the signed PDF was still being made';
+  const what = copy === 'attached' ? 'with the signed PDF attached' : copy === 'link-only' ? 'with a link to the signed PDF and no attachment, because their link asks for a code' : copy === 'too-large' ? 'with a link to the signed PDF, which was too large to attach' : 'with a link to the completed document, as the signed PDF was still being made';
   if (how === 'sent') audit(e.id, SYSTEM, 'Completed copy sent', `To ${who}: handed to the mail server ${what}. Whether it arrived is not known at this point.`);
   else if (how === 'outbox') audit(e.id, SYSTEM, 'Completed copy not emailed', `To ${who}: no mail server is set up, so no email went out. ${r.sender ? 'The envelope page has the document.' : 'Their link opens the completed document.'}`);
 }

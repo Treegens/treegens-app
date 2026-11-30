@@ -14,7 +14,7 @@
 //
 // An envelope sent before these switches existed has NULL in its own columns and keeps today's behaviour (on), so an
 // admin who changes the account later never changes a document that is already out.
-import { get, run } from './db.ts';
+import { get, run, linkKey } from './db.ts';
 import { bad, id, now, token, checkCode, str } from './util.ts';
 import { clockIn, validZone } from '../lib/dates.ts';
 import { powerformIdleHours } from '../lib/policy.ts';
@@ -158,7 +158,7 @@ export function keepFirstAsCopy(e: any, before: { id: string; name: string; emai
   const t = now();
   // They already had the document, so their part is done: they get the signed copy with everyone else at the end.
   run("INSERT INTO recipients (id, envelope_id, role, name, email, routing_order, position, status, token, check_code, sent_at, completed_at, free, kept_from) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-    id('rcp'), e.id, 'cc', before.name, before.email, before.routing_order, pos, 'completed', token(), checkCode(), t, t, 1, before.token || '');
+    id('rcp'), e.id, 'cc', before.name, before.email, before.routing_order, pos, 'completed', token(), checkCode(), t, t, 1, before.token ? linkKey(before.token) : '');
   audit(e.id, actor, 'Kept as a copy', `${before.name} <${before.email}> passed it on and stays on the envelope as someone who gets a copy, as the sender chose. They get the signed copy when everyone has finished.`);
   return true;
 }
@@ -166,7 +166,8 @@ export function keepFirstAsCopy(e: any, before: { id: string; name: string; emai
 /** What the link of someone who passed it on and was kept as a copy says now: why it stopped, and what comes next. */
 export const KEPT_COPY_LINK = 'You passed this document on to someone else, so this link no longer opens it. You are still on it as someone who gets a copy: the signed document is emailed to you when everyone has finished. There is nothing more for you to do.';
 export function keptCopyLink(oldToken: string): boolean {
-  return !!oldToken && !!get("SELECT 1 x FROM recipients WHERE kept_from=? AND role='cc'", oldToken);
+  // kept_from holds the fingerprint of the link (rows from before it, the link itself).
+  return !!oldToken && !!get("SELECT 1 x FROM recipients WHERE kept_from IN (?,?) AND role='cc'", linkKey(oldToken), oldToken);
 }
 
 // ---- 2. Questions and comments --------------------------------------------------------------------------------

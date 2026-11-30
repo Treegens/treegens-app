@@ -1,4 +1,4 @@
-import { all, get, run, tx, saveBlob, readBlob } from './db.ts';
+import { all, get, run, tx, saveBlob, readBlob, linkKey } from './db.ts';
 import { zoneForEmail } from './zonememo.ts';
 import { assertCanStore } from './filestore.ts';
 import { bad, id, token, sha256, now, isEmail, str, baseUrl, checkCode } from './util.ts';
@@ -18,6 +18,7 @@ import { afterSignature, referralAbuse, inviteSentence } from './referrals.ts';
 import { STANDING_PAYMENT, personGen, lastExpiry, swapRefusal, reholdEnvelope, pastDateText, renewalPending } from './credits.ts';
 import { DATE_FORMATS, DEFAULT_DATE_FORMAT, momentText, momentForEmail, momentForReader, isDaytime, validZone, REMINDER_DAY_START, isDateValue, DATE_PROBLEM } from '../lib/dates.ts';
 import { NUMBER_RULE } from '../lib/numbers.ts';
+import { isCodeCheck } from '../lib/checks.ts';
 // Formats, limits, number ranges, hidden values and tick-box group rules (fieldchecks.ts, src/lib/fieldrules.ts).
 import { matchesPattern } from '../lib/fieldrules.ts';
 import { validationOnSave, sendProblem, legacyRule, assertLimits, assertChecks as assertFieldChecks, keepNumbers, checksView } from './fieldchecks.ts';
@@ -25,7 +26,7 @@ import { abuseSuspendAfter, newAccountDailyRecipients, unpaidDailyRecipients, po
 import { PAID_TRUST_DAYS, paidTrustText, TEAM_INVITES_PER_DAY, expiryMoment } from '../lib/policy.ts';
 import { isDeploymentBilling } from '../lib/billingmode.ts';
 import { posesAs, lureIn } from './fakenotice.ts';
-import { saveChecks, copyCheck, assertChecks, checkBits, alsoText, textWaiting, passCheckOn, withCheckLines, publicCheck } from './signercode.ts';
+import { saveChecks, copyCheck, assertChecks, checkBits, alsoText, textWaiting, passCheckOn, withCheckLines, publicCheck, linkFacts } from './signercode.ts';
 // The signing link also by WhatsApp, for someone who agreed to it (src/server/whatsapp.ts).
 import { saveWhatsApp, assertWhatsApp, alsoWhatsApp, waCompleted } from './whatsapp.ts';
 import { sendWarnings, PAPER_AUDIT_ACTION } from './warnings.ts';
@@ -192,7 +193,8 @@ export function publicEnvelope(e: any) {
     ...customView(e),
     // publicCheck: the check a sender asked for before the document opens, as words, without the server's own columns.
     // device_hash and witness_saw are the server's own, for the witness's "same device" yes or no (witness.ts).
-    recipients: e.recipients.map(({ token: _t, signature_png, initials_png, user_agent: _u, device_hash: _d, witness_saw: _s, ...r }: any) => publicCheck({ ...r, has_signature: !!signature_png }, _t)),
+    // check_code is the security code in the recipient's own emails: a secret of theirs, like the link (routes-trust.ts).
+    recipients: e.recipients.map(({ token: _t, check_code: _c, signature_png, initials_png, user_agent: _u, device_hash: _d, witness_saw: _s, ...r }: any) => publicCheck({ ...r, ...linkFacts(e, r), has_signature: !!signature_png }, _t)),
   };
 }
 
@@ -637,8 +639,9 @@ async function nameChanged(before: any, said: string, skip?: string) {
 // then still say that email was genuine, and why its link stopped: the address or the role was changed, the signer
 // handed the document to someone else, or the person was taken off the envelope.
 export function retireToken(r: any, why: 'address' | 'role' | 'handed' | 'removed' = 'address') {
-  if (r?.token) run('INSERT OR IGNORE INTO retired_tokens (token, recipient_id, retired_at, check_code, envelope_id, sent_to, why) VALUES (?,?,?,?,?,?,?)',
-    r.token, r.id, now(), r.check_code || null, r.envelope_id || null, r.name || null, why);
+  // The link is kept sealed and found by its fingerprint (colcrypt.ts), so the same link is never written twice.
+  if (r?.token) run('INSERT OR IGNORE INTO retired_tokens (token, recipient_id, retired_at, check_code, envelope_id, sent_to, why) SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM retired_tokens WHERE token_key=?)',
+    r.token, r.id, now(), r.check_code || null, r.envelope_id || null, r.name || null, why, linkKey(r.token));
 }
 
 // When a request passes to a different person, nothing the first person typed, ticked, uploaded or drew goes with
@@ -1268,9 +1271,14 @@ function overFormLimit(account: any, formId: string, visitor: string): string | 
   const { cap } = dailyCap(account);
   const have = reachedToday(account.id, `form:${formId}`);
   const room = roomFor(have, [visitor], cap);
-  if (!room) return null;
   const { who, lift } = limitWords(account);
-  return `This public form has been started by ${have.size} people in the last 24 hours. ${who} can take ${cap} new people a day on each public form. They are counted for the form alone, so this does not use up what you can send yourself. ${room.when}${room.when.endsWith('.') ? '' : '.'} ${lift}`;
+  if (room) return `This public form has been started by ${have.size} people in the last 24 hours. ${who} can take ${cap} new people a day on each public form. They are counted for the form alone, so this does not use up what you can send yourself. ${room.when}${room.when.endsWith('.') ? '' : '.'} ${lift}`;
+  // All the account's forms together take no more new people a day than one form does. Otherwise an account could
+  // make many forms and email that many times as many strangers under our sending name.
+  const forms = new Map(all("SELECT lower(email) email, MAX(at) at FROM reached WHERE account_id=? AND at > ? AND via LIKE 'form:%' GROUP BY lower(email)", account.id, new Date(Date.now() - 864e5).toISOString()).map((x) => [x.email, x.at]));
+  const all_ = roomFor(forms, [visitor], cap);
+  if (!all_) return null;
+  return `The public forms of this account have been started by ${forms.size} people in the last 24 hours. ${who} can take ${cap} new people a day on all its public forms together. They are counted for the forms alone, so this does not use up what you can send yourself. ${all_.when}${all_.when.endsWith('.') ? '' : '.'} ${lift}`;
 }
 // One line for each person newly emailed, written in the same step as the send or the correction it belongs to.
 export function noteReached(e: { account_id: string; id?: string }, emails: string[], via: string | null = null) {
@@ -1342,7 +1350,9 @@ function brandOf(accountId: string) {
   return { name: a?.name, color: a?.brand_color, logo: a?.brand_logo };
 }
 export const senderOf = (e: any) => get('SELECT id, name, email, email_verified, notify FROM users WHERE id=?', e.sender_id);
-export const signUrl = (r: any) => `${baseUrl()}/sign/${r.token}`;
+// A link is kept sealed (colcrypt.ts). One this server cannot open (its key was replaced and the old one not listed)
+// reads as empty: the help page is given instead, where Find my documents sends the links again once the key is back.
+export const signUrl = (r: any) => (r.token ? `${baseUrl()}/sign/${r.token}` : `${baseUrl()}/help`);
 
 // Which emails a sender wants about their own envelopes. Quiet by default: one email when it is all done.
 const NOTIFY_DEFAULTS = { viewed: false, signed: false, completed: true, problems: true };
@@ -1815,8 +1825,13 @@ async function completeEnvelope(e: any) {
     sent.add(to);
     const shared = fresh.recipients.some((x: any) => x.id !== r.id && sameEmail(x.email, r.email));
     // Someone shown only some of the files gets their own copy, with its own fingerprint (visibility.ts).
-    const own = await ownMail(fresh, r, { lines, plain, attachments, copy }, (k, sha) => fingerprintLines({ ...fresh, final_sha256: sha }, k), finishPdf, (x) => buildPdf(x, true), loadEnvelope);
-    noteCopyMailed(e, r, own.copy, await sendMail({ to: r.email, recipientId: r.id, subject: `Completed: ${forPerson(fresh, r.id).subject}`, heading: `${shared ? `For ${r.name}: ` : ''}Your document is complete`, lines: [...(shared ? [`More than one person on this document uses this email address. This link is for ${r.name} only.`] : []), ...own.lines, `Keep this email. The link below keeps working for as long as ${sender?.name || 'the sender'} keeps their GrowSigning account, and the PDF is attached when it is small enough to send. Lost it later? Any time, ${baseUrl()}/help can send your documents to this address again.`], cta: { label: 'View completed document', url: signUrl(r) }, envelopeId: e.id, brand, attachments: own.attachments, replyTo: sender?.email, fromName: sender?.name, code: r.check_code }));
+    const mine = await ownMail(fresh, r, { lines, plain, attachments, copy }, (k, sha) => fingerprintLines({ ...fresh, final_sha256: sha }, k), finishPdf, (x) => buildPdf(x, true), loadEnvelope);
+    // A person whose link asks for an access code or a one-time code gets the link only: the PDF in their inbox
+    // would open without the code, and it would sit with the mail provider too.
+    const own = mine.attachments && (r.access_code || isCodeCheck(r.verify))
+      ? { ...mine, attachments: undefined, copy: 'link-only' as const, lines: mine.lines.map((l: string) => l.replace('The signed PDF attached to this email', 'The signed PDF (not attached, because your link asks for a code first: it is at the link below)')) }
+      : mine;
+    noteCopyMailed(e, r, own.copy, await sendMail({ to: r.email, recipientId: r.id, subject: `Completed: ${forPerson(fresh, r.id).subject}`, heading: `${shared ? `For ${r.name}: ` : ''}Your document is complete`, lines: [...(shared ? [`More than one person on this document uses this email address. This link is for ${r.name} only.`] : []), ...own.lines, `Keep this email. The link below keeps working for as long as ${sender?.name || 'the sender'} keeps their GrowSigning account, and the PDF is attached when it is small enough to send and your link asks for no code. Lost it later? Any time, ${baseUrl()}/help can send your documents to this address again.`], cta: { label: 'View completed document', url: signUrl(r) }, envelopeId: e.id, brand, attachments: own.attachments, replyTo: sender?.email, fromName: sender?.name, code: r.check_code }));
     await waCompleted(e, r);
   }
   if (sender && !sent.has(sender.email.toLowerCase()) && notifyPrefs(sender).completed)
@@ -2531,7 +2546,7 @@ export async function requestExtension(e: any, r: any, actor: Actor) {
 // 'ask_sender': the person who holds it now has no email address, because the sender passes their link on.
 export type ResendAnswer = 'sent' | 'delayed' | 'waiting' | 'removed' | 'closed' | 'unknown' | 'stopped' | 'ask_sender';
 export async function resendFromRetired(oldToken: string): Promise<ResendAnswer> {
-  const row = get('SELECT recipient_id FROM retired_tokens WHERE token=?', oldToken);
+  const row = get('SELECT recipient_id FROM retired_tokens WHERE token_key=?', linkKey(oldToken));
   if (!row) return 'unknown';
   const r = get('SELECT * FROM recipients WHERE id=?', row.recipient_id);
   const e = r && loadEnvelope(r.envelope_id);
@@ -2773,9 +2788,9 @@ export async function noteDeadLink(e: any, r: any, why: string) {
 // the person was taken off. The page they see offers the current link. The sender hears about it once for each
 // replaced link, while the envelope is still out, because it usually means someone is looking in the wrong email.
 export async function noteReplacedLink(oldToken: string, actor: Actor) {
-  const old = get('SELECT * FROM retired_tokens WHERE token=? AND alerted_at IS NULL', oldToken);
+  const old = get('SELECT * FROM retired_tokens WHERE token_key=? AND alerted_at IS NULL', linkKey(oldToken));
   const e = old?.envelope_id && get("SELECT id, subject, account_id, sender_id FROM envelopes WHERE id=? AND status='sent'", old.envelope_id);
-  if (!e || !run('UPDATE retired_tokens SET alerted_at=? WHERE token=? AND alerted_at IS NULL', now(), oldToken).changes) return;
+  if (!e || !run('UPDATE retired_tokens SET alerted_at=? WHERE token_key=? AND alerted_at IS NULL', now(), linkKey(oldToken)).changes) return;
   const who = old.sent_to || 'Someone';
   const cur = get('SELECT name, email FROM recipients WHERE id=?', old.recipient_id);
   const what = old.why === 'removed' || !cur ? `${who} was taken off this envelope and opened the link they still had. The page told them that this link was replaced. If they should sign after all, add them again by changing the envelope.`

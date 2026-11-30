@@ -114,6 +114,8 @@ export function Shell({ data, children, bar, bottom, footer, titleIsHeading, liv
       <footer className="sg-foot">
         <div className="sg-foot-links">
           {footer}
+          {/* Who holds what is recorded about a signer, who sees it, for how long and whom to ask (privacy-06). */}
+          <a href="/security/processing#signers" target="_blank" rel="noreferrer">{T('sign.shell.your_data')}<span className="sg-vh"> {T('sign.shell.new_tab')}</span></a>
           {!onHelp && <a href={helpHref(data)} {...(helpInNewTab ? { target: '_blank', rel: 'noreferrer' } : {})}>{T('sign.shell.help')}{helpInNewTab && <span className="sg-vh"> {T('sign.shell.new_tab')}</span>}</a>}
         </div>
         <div className="sg-foot-by"><SentWith height={16} /></div>

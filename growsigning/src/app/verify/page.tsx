@@ -73,7 +73,10 @@ export default function Verify() {
                 {res.signers.map((s: any, i: number) => <tr key={i}><td style={{ paddingLeft: 0 }}><b>{s.name}</b> <span className="muted small">{s.email}</span></td><td className="muted small" style={{ textAlign: 'right', paddingRight: 0 }}>{s.completed_at ? fmtDate(s.completed_at, true) : ''}</td></tr>)}
               </tbody>
             </table>
-            <div className="small" style={{ marginTop: 10 }}>Audit trail: {res.chain.ok ? `intact, ${res.chain.events} events` : 'broken. The recorded history of this document was changed after the fact, so do not rely on it.'}</div>
+            <div className="small" style={{ marginTop: 10 }}>Audit trail: {res.chain.ok ? `fits together, ${res.chain.events} events. That is our database's own answer; whoever can write to it could have rewritten it, so compare the chain head with the certificate you were emailed` : 'broken. The recorded history of this document was changed after the fact, so do not rely on it.'}</div>
+            {res.record_stamp && ('missing' in res.record_stamp
+              ? <div className="small" style={{ marginTop: 6 }}>Time stamp over the record: {res.record_stamp.missing}</div>
+              : <div className="small" style={{ marginTop: 6 }}>Time stamp over the record at completion: {res.record_stamp.holds ? `holds, by ${res.record_stamp.by}${res.record_stamp.trusted ? ', a service this server trusts' : ''}, ${res.record_stamp.at}` : 'does not fit the record as it is now. Do not rely on the record.'}</div>)}
             <div className="mono muted" style={{ marginTop: 6 }}>Envelope ID {res.envelope.id}<br />SHA-256 {res.hash}</div>
           </div>
         )}

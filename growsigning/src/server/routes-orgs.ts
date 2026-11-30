@@ -31,7 +31,7 @@ import { route, pdfResponse, type Ctx } from './router.ts';
 import { all, get, run, tx } from './db.ts';
 import { bad, now, id, token, isEmail, str, baseUrl, rateLimit, HttpError } from './util.ts';
 import { sendMail } from './mail.ts';
-import { isOperator } from './routes-trust.ts';
+import { operatorGate, staffTwoStepWaived } from './routes-trust.ts';
 import { loadEnvelope, finalPdf, buildPdf } from './envelopes.ts';
 import { twoStepOn, adminResetTeams, needCode, clearTwoStep, logStep } from './twostep.ts';
 import { record } from './seclog.ts';
@@ -44,16 +44,22 @@ import { chatModelOn } from '../lib/chatprovider.ts';
 
 const notFound = () => new HttpError(404, 'Not found');
 
-function operator(c: Ctx) {
-  if (!isOperator(c.user)) throw notFound();
-}
-/** A person in the app (never an API key) who is an admin of this organisation or of one above it. */
+// Listed, confirmed, signed in to the app and with two-step login on (operatorGate in routes-trust.ts).
+const operator = operatorGate;
+/** A person in the app (never an API key) who is an admin of this organisation or of one above it, with two-step login
+ * on: an organisation admin can name owners of the agencies below and, where allowed, open their documents, so a
+ * password alone is never enough (live-infra-missed-2). Only organisation admins are asked; nobody else. */
 function orgAdmin(c: Ctx, orgId: string) {
   if (c.auth?.via !== 'session') throw new HttpError(403, 'An API key cannot work on an organisation. Sign in to the app as an admin of the organisation and do it under Settings, Organisation.');
   const org = orgById(orgId);
   if (!org || !isOrgAdminOf(c.user.id, org.id)) throw notFound();
+  if (!twoStepOn(c.user) && !staffTwoStepWaived())
+    throw new HttpError(403, `Organisation pages open only with two-step login, because an admin of ${org.name} has rights over the agencies below it. Switch it on under Settings, Security, with an authenticator app on your phone, then open this page again.`, { code: 'two_step_setup' });
   return org;
 }
+/** The owners and admins of an account, who hear of every change made to it from above. */
+const runners = (accountId: string): { id: string; email: string; name: string }[] =>
+  all("SELECT u.id, u.email, u.name FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.account_id=? AND m.role IN ('owner','admin')", accountId);
 /** An agency in this organisation or below it. */
 function agencyOf(org: { id: string }, accountId: string) {
   const a = get('SELECT * FROM accounts WHERE id=?', accountId);
@@ -86,8 +92,20 @@ async function namePerson(c: Ctx, org: any, agency: any, email: string, role: 'o
   const words = role === 'owner' ? 'an owner' : 'an admin';
   const had = u ? get('SELECT role FROM memberships WHERE account_id=? AND user_id=?', agency.id, u.id) : null;
   if (had?.role === role || had?.role === 'owner') throw bad(`${u.name} is already ${had.role === 'owner' ? 'an owner' : 'an admin'} of ${agency.name}. Nothing was changed.`, 409);
+  // Everyone who runs the agency now hears it from us, not only the person named: a new owner from above is the step
+  // that hands the agency over (live-infra-missed-1).
+  const told = runners(agency.id).filter((o) => o.id !== u?.id);
+  const tellRunners = async (invited: boolean) => {
+    for (const o of told)
+      await sendMail({ to: o.email, about: o.id, subject: `${org.name} ${invited ? 'invited' : 'named'} ${words} of ${agency.name}`, heading: `A new ${role} of ${agency.name}`,
+        lines: [`${c.user.name} of ${org.name}, the organisation above ${agency.name}, ${invited ? `invited ${personName || email} to be` : `made ${u!.name} (${u!.email})`} ${words} of ${agency.name} just now.${invited ? ' They join when they accept.' : ''}`,
+          `${role === 'owner' ? 'An owner can read every document of the agency and change who is on its team.' : 'An admin can read the documents of the agency and manage its team.'} This is in the security record of ${agency.name}, under Settings, Security.`,
+          `If you did not expect it, ask ${c.user.name} or the people who run this server, and remove them under Settings, Team.`],
+        cta: { label: 'Open Settings, Team', url: `${baseUrl()}/app/settings?tab=team` } });
+  };
   if (had && u.email_verified) {
     run('UPDATE memberships SET role=? WHERE account_id=? AND user_id=?', role, agency.id, u.id);
+    await tellRunners(false);
     orgEvent(org.id, 'org.changed', { c, account: agency.id, details: { what: 'owner_named', role, person: u.name } });
     await sendMail({ to: u.email, about: u.id, subject: `You are now ${words} of ${agency.name} on GrowSigning`, heading: `${agency.name}`,
       lines: [`${c.user.name} of ${org.name} made you ${words} of ${agency.name} on GrowSigning.`,
@@ -100,6 +118,7 @@ async function namePerson(c: Ctx, org: any, agency: any, email: string, role: 'o
   const inviteId = id('inv');
   run('INSERT INTO invites (id, token, account_id, email, role, created_at) VALUES (?,?,?,?,?,?)', inviteId, t, agency.id, email, role, now());
   orgEvent(org.id, 'org.changed', { c, account: agency.id, details: { what: 'owner_named', invited: true, role, person: personName || email } });
+  await tellRunners(true);
   await sendMail({ to: email, about: c.user.id, subject: `${org.name} made you ${words} of ${agency.name} on GrowSigning`, heading: `Join ${agency.name}`,
     lines: [`${c.user.name} of ${org.name} named you ${words} of ${agency.name}, where it sends and signs documents. Press the button and sign in with this address, or make your GrowSigning login with it. Then you are in.`],
     cta: { label: 'Accept', url: `${baseUrl()}/${u ? 'login' : 'signup'}?invite=${t}&email=${encodeURIComponent(email)}` } });
@@ -158,7 +177,20 @@ route('PUT', '/operator/accounts/:id/org', async (c) => {
   operator(c);
   const b = await c.body();
   if (!('org_id' in b)) throw bad('Send "org_id": the organisation to move the account into, or null to take it out of every organisation. Nothing was changed.');
-  return { ok: true, ...moveAccount(c.params.id, b.org_id ? str(b.org_id, 80) : null, c.user.id) };
+  const moved = moveAccount(c.params.id, b.org_id ? str(b.org_id, 80) : null, c.user.id);
+  // The owners and admins hear it at once (live-infra-01): from now on the admins of that organisation set rules for
+  // the account and can name its owners, and, where the people who run this server allowed it, open its documents.
+  const a = get('SELECT id, name FROM accounts WHERE id=?', c.params.id);
+  const to = moved.to ? orgById(moved.to) : null;
+  const from = moved.from ? orgById(moved.from) : null;
+  if (moved.from !== moved.to) for (const o of runners(a.id))
+    await sendMail({ to: o.email, about: o.id, subject: to ? `${a.name} is now part of ${to.name} on GrowSigning` : `${a.name} is no longer part of ${from?.name || 'an organisation'} on GrowSigning`, heading: to ? `${a.name} moved into ${to.name}` : `${a.name} left ${from?.name || 'its organisation'}`,
+      lines: [to
+        ? `The people who run this server moved ${a.name} into the organisation ${to.name}${from ? `, out of ${from.name}` : ''}, just now.`
+        : `The people who run this server took ${a.name} out of ${from?.name || 'its organisation'} just now. No organisation is above it any more.`,
+      ...(to ? [`From now on the admins of ${to.name} set rules ${a.name} follows, can name its owners and admins, and can switch its sending off. They do not see its documents, except one at a time with emergency access where it is allowed, and then you are emailed with their reason.`] : []),
+      `This is in the security record of ${a.name}, under Settings, Security. If you did not expect it, reply to the people who run this server.`] });
+  return { ok: true, ...moved };
 });
 
 // ---- Organisation admins ----------------------------------------------------------------------------------------

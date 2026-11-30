@@ -13,7 +13,7 @@ const Unstated = ({ children }: { children: string }) => <span className="pub-un
 export const Stated = ({ value, what }: { value: string | null; what: string }) => (value ? <>{value}{/[.!?]$/.test(value) ? '' : '.'}</> : <Unstated>{notSaid(what)}</Unstated>);
 
 const unnamed: Record<Processor['id'], string> = {
-  host: 'The hosting company', mail: 'The mail provider', payments: 'The payment provider', google: 'Google', microsoft: 'Microsoft', sms: 'The text message provider', chat: 'The help chat provider',
+  host: 'The hosting company', edge: 'The network company in front of the host', mail: 'The mail provider', payments: 'The payment provider', google: 'Google', microsoft: 'Microsoft', sms: 'The text message provider', chat: 'The help chat provider',
 };
 
 /** Everyone else who handles data. On a phone each row becomes a card with its labels written out. */

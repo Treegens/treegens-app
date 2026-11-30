@@ -18,7 +18,7 @@
 import crypto from 'node:crypto';
 import { all, get, run, tx } from './db.ts';
 import { bad, sha256, token, now, HttpError, safeEqual, baseUrl, str } from './util.ts';
-import { cookie, readCookie, SESSION_COOKIE, type Auth } from './auth.ts';
+import { cookie, readCookie, sessionInSetCookie, type Auth } from './auth.ts';
 import { sendMail } from './mail.ts';
 import { record } from './seclog.ts';
 import { floorForAccount } from './orgs.ts';
@@ -86,7 +86,8 @@ const newRecoveryCode = () => {
   return `${s.slice(0, 5)}-${s.slice(5)}`;
 };
 const typedForm = (s: any) => str(s, 60).toLowerCase().replace(/[\s-]/g, '');
-// Only a fingerprint is stored, salted with the login, so the list in the database opens nothing.
+// Only a fingerprint is stored, salted with the login, so the list in the database opens nothing. The list itself is
+// kept sealed too (AUTO_SEALED in colcrypt.ts), so a copy of the database gives nothing to try codes against.
 const recoveryHash = (userId: string, code: string) => sha256(`two-step-recovery:${userId}:${typedForm(code)}`);
 const codesOf = (u: any): string[] => {
   try {
@@ -215,7 +216,7 @@ export async function useCode(u: any, typed: any, o: { passwordOk?: boolean; at?
     const list = codesOf(me);
     const h = recoveryHash(me.id, t);
     const rest = list.filter((x) => x !== h);
-    if (rest.length < list.length && run('UPDATE users SET two_step_codes=? WHERE id=? AND two_step_codes=?', JSON.stringify(rest), me.id, me.two_step_codes).changes) {
+    if (rest.length < list.length && run('UPDATE users SET two_step_codes=? WHERE id=? AND col_find(two_step_codes)=?', JSON.stringify(rest), me.id, me.two_step_codes).changes) {
       logStep(me.id, 'recovery_used');
       ok = { kind: 'recovery', left: rest.length };
     }
@@ -311,8 +312,8 @@ export async function passedSecondStep(c: Ctx, u: any, how: 'signed_in' | 'devic
 export function sessionMade(c: Ctx): { reset_stopped?: true } {
   const s = (c as any).twoStepPassed;
   if (!s) return {};
-  const ck = [...c.cookies].reverse().find((x) => x.startsWith(`${SESSION_COOKIE}=`));
-  const t = ck ? decodeURIComponent(ck.slice(SESSION_COOKIE.length + 1).split(';')[0]) : '';
+  const ck = [...c.cookies].reverse().find((x) => sessionInSetCookie(x) !== null);
+  const t = ck ? sessionInSetCookie(ck) || '' : '';
   if (s.device && t) run('UPDATE sessions SET two_step_device=? WHERE id=?', s.device, sha256(t));
   return s.stopped ? { reset_stopped: true } : {};
 }

@@ -7,7 +7,7 @@
 // our SameSite=Lax cookies with such a post. So the answer is checked first (/sso/saml/acs), who it vouched for is
 // kept on the sign-in's own line for two minutes, and the browser is sent on to /sso/saml/finish, where the cookie
 // set when the sign-in started must come back. An answer taken from someone else's browser therefore signs nobody in.
-import { route, type Ctx } from './router.ts';
+import { route, type Ctx, formCapped } from './router.ts';
 import { get, run } from './db.ts';
 import { bad, sha256, now, rateLimit, baseUrl, safeEqual, str } from './util.ts';
 import { cookie, readCookie } from './auth.ts';
@@ -44,7 +44,10 @@ route('GET', '/sso/saml/sp/:sp', (c) => {
 route('POST', '/sso/saml/acs', async (c) => {
   let form: FormData;
   try {
-    form = await c.req.formData();
+    // An answer from an identity provider is a few KB; read no more than 2 MB whatever the request says.
+    const got = await formCapped(c.req, 2_000_000);
+    if (!got) throw 0;
+    form = got;
   } catch {
     return fail(null, 'failed');
   }

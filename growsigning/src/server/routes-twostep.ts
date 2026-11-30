@@ -86,7 +86,7 @@ route('POST', '/auth/two-step/lost', async (c) => {
   if (p.via) {
     // Counted before the password is looked at, so the limit says nothing about it either.
     rateLimit(`two-step-lost-pw:${p.user_id}`, 5, 3600_000);
-    known = !!u && hasPassword(u) && checkPassword(str(b.password, 200), u.password_hash);
+    known = !!u && hasPassword(u) && await checkPassword(str(b.password, 200), u.password_hash);
   }
   if (known) await sendWayBack(u);
   return { ok: true };
@@ -102,7 +102,7 @@ route('POST', '/me/two-step/lost', async (c) => {
   if (!twoStepOn(c.user)) throw bad('Two-step login is not on for your login, so there is nothing to reset.', 409);
   rateLimit(`two-step-lost-pw:${c.user.id}`, 5, 3600_000);
   if (!hasPassword(c.user)) throw bad('A reset by email needs the password of your login, and your login has none yet. Choose one first under Settings, Security, Ways to sign in ("Email me a link to set a password"), then come back here.', 409, { code: 'password_first' });
-  if (!checkPassword(str(b.password, 200), c.user.password_hash)) throw bad(b.password ? 'That password is not right, so nothing was emailed. Type the password you sign in with.' : 'Type your password as well: a reset by email needs it. Nothing was emailed.', 403, { code: 'password_needed' });
+  if (!await checkPassword(str(b.password, 200), c.user.password_hash)) throw bad(b.password ? 'That password is not right, so nothing was emailed. Type the password you sign in with.' : 'Type your password as well: a reset by email needs it. Nothing was emailed.', 403, { code: 'password_needed' });
   const what = await sendWayBack(c.user);
   if (!what) throw bad(`We have emailed you about a lost phone ${TWO_STEP_LOST_PER_DAY} times in the last day already, so nothing more was sent. Look for those emails, also among spam, or ask again tomorrow.`, 429, { code: 'lost_limit' });
   return { ok: true, sent_to: c.user.email, what };
@@ -239,7 +239,7 @@ route('POST', '/me/two-step/setup', async (c) => {
   if (twoStepOn(c.user)) await needCode(c, b.code, 'move two-step login to another app');
   else if (hasPassword(c.user)) {
     rateLimit(`two-step-setup-pw:${c.user.id}`, 10, 900_000);
-    if (!checkPassword(str(b.password, 200), c.user.password_hash)) throw bad(b.password ? 'That password is not right, so two-step login was not set up. Type the password you sign in with.' : 'To switch two-step login on, type your current password as well.', 403, { code: 'password_needed' });
+    if (!await checkPassword(str(b.password, 200), c.user.password_hash)) throw bad(b.password ? 'That password is not right, so two-step login was not set up. Type the password you sign in with.' : 'To switch two-step login on, type your current password as well.', 403, { code: 'password_needed' });
   } else {
     const s = c.auth?.sessionId ? get('SELECT created_at FROM sessions WHERE id=?', c.auth.sessionId) : null;
     if (!s?.created_at || Date.now() - Date.parse(s.created_at) > FRESH_MINUTES * 60_000)

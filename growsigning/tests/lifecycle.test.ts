@@ -219,6 +219,8 @@ async function pdfFile(words: string, name: string) {
   return f;
 }
 // One completed envelope whose signer attached a file of their own, as the audit did.
+// An envelope that asks its one signer for a file, without making them give one.
+const ASKS_FILE = { fields: [{ id: 'f', document_id: 'd', recipient_id: 'r', type: 'signature', page: 0, x: 0.1, y: 0.5, w: 0.3, h: 0.06 }, { id: 'a', document_id: 'd', recipient_id: 'r', type: 'attachment', page: 0, x: 0.1, y: 0.3, w: 0.3, h: 0.06, required: false }] };
 async function withAttachment(c: Client, signer: string) {
   const file = (await c.call('POST', '/files', await pdfFile('Unique contract', 'Unique.pdf'))).data;
   const e = (await c.post('/envelopes', {
@@ -356,7 +358,8 @@ test('an account deleted after the grace period leaves as little behind, and so 
 test('a file a signer uploaded and never attached is removed after a while, and one that is attached never is', async () => {
   const jo = await person('Jo Files', 'jo.files@example.com');
   const kept = await withAttachment(jo, 'attach@example.com');
-  const e = await simple(jo, 'loose@example.com');
+  // A signer is taken a file only where the document asks them for one (routes-sign.ts): an attachment field.
+  const e = await simple(jo, 'loose@example.com', ASKS_FILE);
   await jo.post(`/envelopes/${e.id}/send`);
   const tok = tokenFor(e.id, 'loose@example.com');
   const s = from();
@@ -995,7 +998,7 @@ test('a file a signer uploaded and did not attach goes with the envelope it came
     const up = (await s.call('POST', `/sign/${tok}/upload`, await pdfFile('Wrong file, never attached', 'wrong.pdf'))).data;
     return { id: up.id as string, sha: db.get('SELECT sha256 s FROM files WHERE id=?', up.id).s as string };
   };
-  const one = await simple(jo, 'loose.one@example.com');
+  const one = await simple(jo, 'loose.one@example.com', ASKS_FILE);
   await jo.post(`/envelopes/${one.id}/send`);
   const a = await uploadVia(one.id, 'loose.one@example.com');
   assert.equal(db.get('SELECT via_envelope v, account_id a FROM files WHERE id=?', a.id).v, one.id, 'the file remembers the envelope it came in through');
@@ -1005,7 +1008,7 @@ test('a file a signer uploaded and did not attach goes with the envelope it came
   assert.equal((await jo.call('DELETE', `/envelopes/${one.id}`)).status, 200);
   assert.deepEqual([db.get('SELECT COUNT(*) n FROM files WHERE id=?', a.id).n, blob(a.sha)], [0, false]);
   // And with the account, without waiting for the timer.
-  const two = await simple(jo, 'loose.two@example.com');
+  const two = await simple(jo, 'loose.two@example.com', ASKS_FILE);
   await jo.post(`/envelopes/${two.id}/send`);
   const b = await uploadVia(two.id, 'loose.two@example.com');
   assert.equal((await jo.post('/me/delete', { password: PW, now: true })).data.closed, 'now');

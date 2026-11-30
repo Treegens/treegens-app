@@ -11,7 +11,7 @@
 // It reads the environment: server code and server components only.
 import { signInProviders } from './signin.ts';
 import { smsProvider } from './checks.ts';
-import { chatProvider, chatModelOn, INSIDE_NAME, CHAT_SENT, CHAT_WHO } from './chatprovider.ts';
+import { chatProvider, chatModelOn, INSIDE_NAME, CHAT_SENT, CHAT_WHO, openRouterLine } from './chatprovider.ts';
 import { CHAT_SERVER_KEEPS_NOTHING, CHAT_SERVER_STORES_NOTHING, chatTermsLine } from './chatboundary.ts';
 import { readPossible, READ_SENT, READ_WHO } from './aiassist.ts';
 
@@ -22,7 +22,7 @@ const val = (v: string | undefined): string | null => (v || '').replace(/\s+/g, 
 export const notSaid = (what: string): string => `The operator of this server has not said ${what}. Ask them.`;
 
 export type Processor = {
-  id: 'host' | 'mail' | 'payments' | 'google' | 'microsoft' | 'sms' | 'chat';
+  id: 'host' | 'edge' | 'mail' | 'payments' | 'google' | 'microsoft' | 'sms' | 'chat';
   /** The company, or null when the operator has not named it. */
   name: string | null;
   /** The country it handles the data in, or null when the operator has not stated it. */
@@ -60,6 +60,7 @@ export type DataPlace = {
  *   DATA_REGION              where the server and its files are: city or region, and country
  *   DATA_HOST                the hosting company
  *   DATA_BACKUPS             whether and where backups are kept, and for how long
+ *   DATA_HOST_EDGE, DATA_HOST_EDGE_COUNTRY             the network company in front of the host (a CDN), where it runs
  *   MAIL_PROVIDER_NAME, MAIL_PROVIDER_COUNTRY        the company behind SMTP_URL and where it handles email
  *   PAYMENT_PROVIDER_COUNTRY                         which Stripe company the account is with, and its country
  *   SMS_PROVIDER_NAME, SMS_PROVIDER_COUNTRY          the text message provider (the name is known when it is Twilio)
@@ -81,13 +82,24 @@ export function dataPlace(env: Env = process.env): DataPlace {
     who: 'Everyone who sends or signs here.',
     missing: [...need(host, 'which company hosts it'), ...need(region, 'where it is hosted')],
   });
+  // The network company in front of the host (on Render that is Cloudflare): the encrypted connection of a visitor
+  // ends at its machine nearest to them, so it carries every page in the clear, and stores none of it.
+  const edge = val(env.DATA_HOST_EDGE);
+  if (edge)
+    processors.push({
+      id: 'edge', name: edge, country: val(env.DATA_HOST_EDGE_COUNTRY) || 'At its location nearest each visitor, which can be outside Europe',
+      purpose: `Carries every request between the visitor and the server for ${host || 'the host'}: the encrypted connection of the browser ends at its machine, and a new one goes on to the server. It is meant to store none of it; what it keeps is set by its terms with the host.`,
+      data: 'Everything on the way: pages, uploads, signatures, signing links and internet addresses.',
+      who: 'Everyone who opens a page here.',
+      missing: [],
+    });
 
   if (val(env.SMTP_URL)) {
     const name = val(env.MAIL_PROVIDER_NAME), country = val(env.MAIL_PROVIDER_COUNTRY);
     processors.push({
       id: 'mail', name, country,
       purpose: 'Delivers every email this server sends.',
-      data: 'The recipient\'s email address and name, the sender\'s name, the subject and the sender\'s message, the signing link, and the signed PDF when it is small enough to attach.',
+      data: 'Every email in full: addresses and names, subjects, the sender\'s message, signing links, one-time codes, password reset and confirmation links, invitations, the words of comments, questions, decline reasons and help answers, and the signed PDF when it is small enough to attach and the person\'s link needs no code. Whether it tracks opens and clicks is set in its own account, not by this software.',
       who: 'Everyone who is emailed: signers, people who get a copy, and account holders.',
       missing: [...need(name, 'which company delivers its email'), ...need(country, 'in which country its mail provider handles email')],
     });
@@ -137,7 +149,7 @@ export function dataPlace(env: Env = process.env): DataPlace {
       id: 'chat', name, country: chat.inside ? chat.country || 'Same network as this server' : chat.country,
       purpose: chat.inside
         ? `Writes the answers of the help chat (the AI model ${chat.model}, which runs inside this server's own network at ${chat.host}). ${CHAT_SERVER_KEEPS_NOTHING} What the model's own program logs is set by the people who run it.`
-        : `Writes the answers of the help chat (the AI model ${chat.model}, reached at ${chat.host}). ${CHAT_SERVER_STORES_NOTHING} ${chatTermsLine('it', chat.style === 'plain')}`,
+        : `Writes the answers of the help chat (the AI model ${chat.model}, reached at ${chat.host}). ${CHAT_SERVER_STORES_NOTHING} ${chat.style === 'openrouter' ? openRouterLine(env) : chatTermsLine('it', chat.style === 'plain')}`,
       // AI help when sending and signing uses the same model (src/server/aiassist.ts): said here where it can happen.
       data: readPossible(env) ? `${CHAT_SENT} For AI help when sending and signing: ${READ_SENT}` : CHAT_SENT,
       who: readPossible(env) ? READ_WHO : CHAT_WHO,

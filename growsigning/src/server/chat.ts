@@ -9,7 +9,8 @@
 import { get, run, tx } from './db.ts';
 import { hmac, safeEqual, now, baseUrl, str } from './util.ts';
 import { addressKey } from './clickwrap.ts';
-import { chatProvider, chatDailyLimit, type ChatProvider } from '../lib/chatprovider.ts';
+import { chatProvider, chatDailyLimit, aiRouting, type ChatProvider } from '../lib/chatprovider.ts';
+export { aiRouting } from '../lib/chatprovider.ts';
 import {
   CHAT_PER_ADDRESS_MINUTE, CHAT_PER_ADDRESS_DAY, CHAT_PER_LINK_DAY, CHAT_PER_ACCOUNT_DAY, CHAT_TIMEOUT_SECONDS, CHAT_KEEP_MESSAGES,
   CHAT_MESSAGE_CHARS, CHAT_ATTACH_LINES, CHAT_ATTACH_CHARS, CHAT_ANSWER_CHARS, redact, handOverReason, toolsFor, limitText,
@@ -150,6 +151,10 @@ export function modelCall(p: ChatProvider, messages: { role: 'system' | 'user' |
     if (p.style === 'openrouter') body.reasoning = { effort: 'low' };
     else body.reasoning_effort = 'low';
   }
+  // Where OpenRouter may pass it: only to a company that keeps nothing and trains on nothing (src/lib/chatprovider.ts
+  // aiRouting). Sent with every try, so a request is never tried again without it.
+  const routing = aiRouting(process.env, p.style);
+  if (routing) body.provider = routing;
   const headers: Record<string, string> = { 'content-type': 'application/json', authorization: `Bearer ${(process.env[p.keyVar] || '').trim()}` };
   // OpenRouter's optional attribution names this site, never the person.
   if (p.style === 'openrouter') Object.assign(headers, { 'http-referer': baseUrl(), 'x-title': o.title });

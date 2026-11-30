@@ -231,7 +231,7 @@ test('summary: the model down gives a plain sentence, nothing on the record, and
 });
 
 // ---- 4. Drafted message ------------------------------------------------------------------------------------------
-test('draft a message: names and people only with the read switch off, the text with it on, and the fake-notice filter', async () => {
+test('draft a message: what each person does, without their names, with the read switch off; names and the text with it on; and the fake-notice filter', async () => {
   model();
   const c = await person();
   const e = await sendLease(c, 'vic@example.com');
@@ -243,12 +243,14 @@ test('draft a message: names and people only with the read switch off, the text 
   assert.equal(r.data.subject, 'Please sign the lease, thanks');
   assert.doesNotMatch(r.data.message, /binding|www\.|evil/);
   const sent = JSON.stringify(calls[0].body);
-  assert.match(sent, /Sam Lee \(signs\)/);
+  assert.match(sent, /person 1 \(signs\)/);
+  assert.doesNotMatch(sent, /Sam Lee/, 'no names of the people without the switch (security-audit-data: privacy-03)');
   assert.doesNotMatch(sent, /900 dollars/, 'no document text without the switch');
   await readOn(c);
   stub(() => sse([JSON.stringify({ subject: 'Lease', message: 'Please sign.' })]));
   assert.equal((await c.post('/ai/draft', body)).data.read, true);
   assert.match(JSON.stringify(calls[0].body), /900 dollars/);
+  assert.match(JSON.stringify(calls[0].body), /Sam Lee \(signs\)/);
   // A lure: a brand, money and a phone number. Refused here, before the sender relies on it.
   stub(() => sse([JSON.stringify({ subject: 'PayPal invoice', message: 'Your PayPal account was charged $499.99. Call +1 888 555 0142 to cancel.' })]));
   const lure = await c.post('/ai/draft', body);

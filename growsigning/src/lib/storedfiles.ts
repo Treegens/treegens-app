@@ -49,12 +49,18 @@ export const databaseLists = (): { title: string; items: string[] }[] => [
   { title: 'Kept readable, because search, mail and joining records need them', items: CLEAR_WORDS },
 ];
 const PART_LEAD = 'Part of the database is encrypted with the same key. Values written before the key was set are encrypted when the server starts and by its timer.';
-const PART_TAIL = 'Whoever has a copy of the disk or of a backup can read the rest. So encrypt the disk itself as well. Whether it is encrypted depends on where the service is hosted.';
+// DATA_DISK_ENCRYPTION: what the operator states about the disk and its snapshots (for example the hosting company's
+// own words and where it says them). Printed as written; without it the pages say it was not stated.
+const diskLine = (): string => {
+  const said = String(process.env.DATA_DISK_ENCRYPTION || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  return said ? ` On this server, about the disk: ${said.replace(/[.\s]*$/, '')}.` : ' Whether the disk of this server and its snapshots are encrypted has not been stated by the people who run it.';
+};
+const PART_TAIL_BASE = 'Whoever has a copy of the disk or of a backup can read the rest. So encrypt the disk itself as well. Whether it is encrypted depends on where the service is hosted.';
 /** The database, said the same way on /security and in the data processing summary. `on`: files are encrypted. */
 export const databaseText = (on = fileEncryptionOn()): string =>
   on
-    ? `${PART_LEAD} Encrypted: ${[...SEALED_WORDS, SEARCH_TEXT].join('; ')}. Kept readable: ${CLEAR_WORDS.join('; ')}. ${PART_TAIL}`
-    : `The software does not encrypt the database on this server. Whoever has a copy of the disk or of a backup can read what it holds: ${[...DATABASE_HOLDS, KEPT_TEXT].join('; ')}. So encrypt the disk itself as well. Whether it is encrypted depends on where the service is hosted.`;
+    ? `${PART_LEAD} Encrypted: ${[...SEALED_WORDS, SEARCH_TEXT].join('; ')}. Kept readable: ${CLEAR_WORDS.join('; ')}. ${PART_TAIL_BASE}${diskLine()}`
+    : `The software does not encrypt the database on this server. Whoever has a copy of the disk or of a backup can read what it holds: ${[...DATABASE_HOLDS, KEPT_TEXT].join('; ')}. So encrypt the disk itself as well. Whether it is encrypted depends on where the service is hosted.${diskLine()}`;
 
 /** The point on /security that says what is protected when the files are encrypted. Empty when they are not. */
 export function encryptedFilesPoint(on = fileEncryptionOn()): { title: string; text: string } | null {
@@ -71,7 +77,7 @@ export function encryptedFilesPoint(on = fileEncryptionOn()): { title: string; t
 export function notEncryptedPoint(on = fileEncryptionOn(), env: Record<string, string | undefined> = process.env): { title: string; text: string; lists?: { title: string; items: string[] }[]; after?: string } {
   const wasOn = !!(env.FILE_ENCRYPTION_KEYS_OLD || '').trim();
   return on
-    ? { title: 'The database is only partly encrypted by the software.', text: PART_LEAD, lists: databaseLists(), after: PART_TAIL }
+    ? { title: 'The database is only partly encrypted by the software.', text: PART_LEAD, lists: databaseLists(), after: `${PART_TAIL_BASE}${diskLine()}` }
     : { title: 'Stored files and the database are not encrypted by the software on this server.', text: `The software can encrypt the ${FILES} and part of the database, and it is not switched on here, so new files are kept on the disk as they were uploaded and signed.${wasOn ? ' Files stored while it was switched on stay encrypted.' : ''} ${databaseText(false)}` };
 }
 

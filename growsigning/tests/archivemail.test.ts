@@ -558,9 +558,15 @@ test('SMTP_REQUIRE_TLS passes requireTLS to the transport, and nothing in SMTP_U
   nodemailer.createTransport = (o: any) => (given.push(o), { sendMail: async () => ({}) });
   process.env.SMTP_URL = 'smtp://user:pw@relay.example:587?requireTLS=false&ignoreTLS=true';
   try {
+    // Unset, a mail server out on the internet gets encryption as a condition (security-audit-data: privacy-missed-2).
+    (globalThis as any).__tsmail = undefined;
+    assert.equal(await mail.sendMail({ to: 'default@example.com', subject: 'Default', heading: 'Default', lines: ['x'] }), 'sent');
+    assert.equal(given.at(-1).requireTLS, true, 'unset: required for a relay on the internet');
+    assert.equal(mail.transportOptions('smtp://localhost:1025').requireTLS, undefined, 'and not for one on this machine');
+    process.env.SMTP_REQUIRE_TLS = '0';
     (globalThis as any).__tsmail = undefined;
     assert.equal(await mail.sendMail({ to: 'off@example.com', subject: 'Off', heading: 'Off', lines: ['x'] }), 'sent');
-    assert.equal(given.at(-1).requireTLS, undefined, 'without the setting the address decides, as before');
+    assert.equal(given.at(-1).requireTLS, undefined, 'SMTP_REQUIRE_TLS=0: the address decides, as before');
     process.env.SMTP_REQUIRE_TLS = '1';
     (globalThis as any).__tsmail = undefined;
     assert.equal(await mail.sendMail({ to: 'on@example.com', subject: 'On', heading: 'On', lines: ['x'] }), 'sent');
@@ -641,7 +647,10 @@ test('with SMTP_REQUIRE_TLS a mail server without STARTTLS gets nothing, the ema
 test('/security says what the encryption on the way to the mail provider covers, and never more', async () => {
   const { mailTlsPoint, mailTls } = await import('../src/lib/mailtls.ts');
   assert.equal(mailTlsPoint({}), null, 'no mail server, nothing to say');
-  const off = mailTlsPoint({ SMTP_URL: 'smtp://relay.example:587' })!;
+  // Unset, a mail server on the internet must encrypt (security-audit-data: privacy-missed-2); 0 says it need not.
+  assert.equal(mailTlsPoint({ SMTP_URL: 'smtp://relay.example:587' })!.not, false);
+  assert.equal(mailTlsPoint({ SMTP_URL: 'smtp://localhost:1025' })!.not, true);
+  const off = mailTlsPoint({ SMTP_URL: 'smtp://relay.example:587', SMTP_REQUIRE_TLS: '0' })!;
   assert.equal(off.not, true);
   assert.match(off.text, /otherwise unencrypted/);
   const on = mailTlsPoint({ SMTP_URL: 'smtp://relay.example:587', SMTP_REQUIRE_TLS: '1' })!;

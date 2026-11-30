@@ -11,8 +11,28 @@
 
 type Env = Record<string, string | undefined>;
 
-/** SMTP_REQUIRE_TLS=1: the mail library refuses to hand an email over unless the connection is encrypted first. */
-export const smtpRequireTls = (env: Env = process.env): boolean => /^(1|true|yes|on)$/i.test(String(env.SMTP_REQUIRE_TLS || '').trim());
+/**
+ * Whether the mail library refuses to hand an email over unless the connection is encrypted first. SMTP_REQUIRE_TLS=1
+ * says yes and SMTP_REQUIRE_TLS=0 says no. Left unset, it is yes for a mail server out on the internet, and no only
+ * for one on this machine or on a private network (a relay next to the server, which may have no certificate).
+ */
+export const smtpRequireTls = (env: Env = process.env): boolean => {
+  const set = String(env.SMTP_REQUIRE_TLS || '').trim();
+  if (/^(1|true|yes|on)$/i.test(set)) return true;
+  if (/^(0|false|no|off)$/i.test(set)) return false;
+  return !nearbyMailServer(String(env.SMTP_URL || ''));
+};
+/** A mail server address on this machine or a private network: localhost, a loopback or private address, or a name with no dot. */
+export function nearbyMailServer(url: string): boolean {
+  let host = '';
+  try {
+    host = new URL(url).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  } catch {
+    return true; // no address that can be read: nothing to require
+  }
+  if (!host || host === 'localhost' || host.endsWith('.localhost') || host === '::1' || !host.includes('.') && !host.includes(':')) return true;
+  return /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)/.test(host) || /^f[cd]/.test(host);
+}
 
 /**
  * How this server talks to its mail server. 'none': there is no mail server (SMTP_URL is not set). 'implicit': the

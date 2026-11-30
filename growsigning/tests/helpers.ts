@@ -9,6 +9,9 @@ process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'growsigning-'));
 process.env.APP_URL = 'http://test.local';
 // The leaked-password list is an outside service: off in tests, except where a test points it at a stub (tests/ds-sec-policy.test.ts).
 process.env.PWNED_CHECK ??= '0';
+// Operators and organisation admins need two-step login (isOperator in src/server/routes-trust.ts). Tests that are not
+// about that leave it out; tests/security-audit-live.test.ts switches it back on. Never honoured with NODE_ENV=production.
+process.env.STAFF_TWO_STEP ??= 'off';
 
 export type Server = {
   db: typeof import('../src/server/db.ts');
@@ -194,9 +197,10 @@ export async function simple(c: Client, email = 'sam@example.com', over: any = {
   return r.data.envelope;
 }
 
-export async function signAll(envelopeId: string, email: string, extra: Record<string, string> = {}) {
+// `link`: the signing link read beforehand, for a test that changes the key in between (links are kept sealed).
+export async function signAll(envelopeId: string, email: string, extra: Record<string, string> = {}, link?: string) {
   const c = new Client();
-  const tok = tokenFor(envelopeId, email);
+  const tok = link || tokenFor(envelopeId, email);
   await c.post(`/sign/${tok}/consent`);
   const v = (await c.get(`/sign/${tok}`)).data;
   const values: Record<string, string> = { ...extra };

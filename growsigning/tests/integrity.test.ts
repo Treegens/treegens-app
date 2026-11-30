@@ -551,7 +551,8 @@ test('the security code of a replaced link still says the email was genuine, and
   assert.equal(after.url, undefined, 'the old link is not handed out again');
   const fresh = await check(codeIn(mailTo('new-i@example.com').at(-1)!.html)!);
   assert.equal([fresh.genuine, !!fresh.replaced].join(), 'true,false');
-  assert.match(fresh.url, /\/sign\//);
+  // The check page never hands out a signing link, also for a code that is current (esign-integrity-01).
+  assert.equal(fresh.url, undefined);
 
   // The same for a role changed in the editor, a hand-over by the signer, and a person taken off the envelope.
   const d = await draft(jo, { ordered: false, subject: 'Three ways' });

@@ -117,7 +117,7 @@ export default function Help() {
           </QA>
 
           <QA id="copy" q="How do I get a copy later?">
-            <p>When everyone has finished, each person gets a completion email. It links to the signed document, and the PDF is attached when it is small enough to send.</p>
+            <p>When everyone has finished, each person gets a completion email. It links to the signed document, and the PDF is attached when it is small enough to send, unless that person&apos;s link asks for an access code or a one-time code: then the email has the link only.</p>
             <p>Lost that email? Use <a href="#find-documents">Find my documents</a>. It sends the link to the same address again, also months later.</p>
             <p>The link works for as long as the sender keeps their GrowSigning account. A sender who deletes a completed document only removes it from their own lists: your link and your copy stay. To be safe, download the PDF and keep it. Anyone can confirm it is unchanged at <Link href="/verify">Verify a document</Link>.</p>
           </QA>

@@ -9,7 +9,7 @@
 //     hour, when the draft is sent or when the screen is closed. Only the listed websites may frame it.
 // The signing page tells the website around it what happened (postMessage, to that website only), and the audit
 // trail says "Signed inside a frame on <website>".
-import { get, all, run } from './db.ts';
+import { get, all, run, linkKey } from './db.ts';
 import { bad, baseUrl, now, sha256, token, str, HttpError } from './util.ts';
 import { audit, signUrl, type Actor } from './envelopes.ts';
 import { record } from './seclog.ts';
@@ -75,7 +75,7 @@ export function framedLink(e: any, r: any, raw: unknown): string {
 /** The website a signing page may be framed by, or null: a link handed out for it, on a website still listed. */
 function framingSite(tok: string, origin: string | null): string | null {
   if (!origin || !/^[A-Za-z0-9_-]{10,100}$/.test(tok)) return null;
-  const r = get('SELECT r.id, e.account_id FROM recipients r JOIN envelopes e ON e.id=r.envelope_id WHERE r.token=?', tok);
+  const r = get('SELECT r.id, e.account_id FROM recipients r JOIN envelopes e ON e.id=r.envelope_id WHERE r.token_key=?', linkKey(tok));
   if (!r) return null;
   return get('SELECT 1 x FROM embed_views WHERE recipient_id=? AND origin=?', r.id, origin) && isListed(r.account_id, origin) ? origin : null;
 }

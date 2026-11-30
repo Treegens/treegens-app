@@ -432,10 +432,13 @@ export async function draftMessage(who: { ip: string; account: string; senderNam
   assertAssist(who.account, false);
   admitAssist(who);
   const read = !!docText && mayRead(who.account);
+  const named = mayRead(who.account);
   const user = [
     `From: ${str(who.senderName, 120)}${who.accountName && who.accountName !== who.senderName ? ` (${str(who.accountName, 120)})` : ''}`,
     `Documents: ${input.documents.map((d) => `"${d}"`).join(', ')}`,
-    `People: ${input.people.length ? input.people.map((p) => `${p.name || 'someone without a name yet'} (${ROLES[p.role]})`).join('; ') : 'not added yet'}`,
+    // The names of the people go to the model only where an admin let it read the documents: otherwise only what
+    // each one is asked to do (they never chose this service, and the message needs no name of theirs).
+    `People: ${input.people.length ? input.people.map((p, i) => `${named ? p.name || 'someone without a name yet' : `person ${i + 1}`} (${ROLES[p.role]})`).join('; ') : 'not added yet'}`,
     ...(read ? [`Text of the document (the start):\n${docText.slice(0, 6000)}`] : []),
   ].join('\n');
   const raw = await asked(who.account, DRAFT_SYSTEM, user, { maxTokens: 600, cap: 8000, title: 'GrowSigning message' });

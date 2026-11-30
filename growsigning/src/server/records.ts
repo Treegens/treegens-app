@@ -22,7 +22,7 @@
 import { can } from './perm.ts';
 import fs from 'node:fs';
 import path from 'node:path';
-import { all, get, run, tx, dataDir } from './db.ts';
+import { all, get, run, tx, dataDir, scrubDeleted } from './db.ts';
 import { seal } from './colcrypt.ts';
 import { bad, id, now, str, baseUrl } from './util.ts';
 import { sendMail } from './mail.ts';
@@ -734,6 +734,7 @@ export async function retentionTick(): Promise<{ noticed: number; purged: number
   let purged = 0;
   for (const d of due) if (purgeEnvelope(d.id, d.level, { name: d.by, why: d.why })) purged++;
   dropOldRetentionLog();
+  if (purged) scrubDeleted(); // nothing deleted is left in the database file (secure_delete, db.ts)
   return { noticed, purged };
 }
 

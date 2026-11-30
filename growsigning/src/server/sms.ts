@@ -1,4 +1,4 @@
-import { run, get, all } from './db.ts';
+import { run, get, all, linkKey } from './db.ts';
 import { now, hmac } from './util.ts';
 import { smsProvider, maskPhone } from '../lib/checks.ts';
 import { smsDailyPerAccount } from '../lib/policy.ts';
@@ -210,7 +210,7 @@ function tooLate(row: any): { why: string; quiet: boolean } | null {
   if (row.expires_at && row.expires_at <= now()) return { why: 'Not sent again: the code in it no longer worked by then.', quiet: true };
   // A signing link is only worth texting while it still opens the document.
   const signing = /\/sign\/([\w-]+)/.exec(row.body || '')?.[1];
-  if (signing && get('SELECT e.status FROM recipients r JOIN envelopes e ON e.id=r.envelope_id WHERE r.token=?', signing)?.status !== 'sent')
+  if (signing && get('SELECT e.status FROM recipients r JOIN envelopes e ON e.id=r.envelope_id WHERE r.token_key=?', linkKey(signing))?.status !== 'sent')
     return { why: 'Not sent again: its link no longer opens a document that is waiting.', quiet: true };
   if (Date.now() - Date.parse(row.at) > TEXT_MAX_AGE_MS) return { why: 'Not sent again: it would have arrived more than two days late.', quiet: false };
   return null;

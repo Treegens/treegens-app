@@ -15,21 +15,51 @@ const DAYS = SESSION_DAYS;
 // ends_by: a sooner end set for people whose domain signs in through their organisation's service (orgsso.ts).
 export const sessionEnd = (s: any): number => Math.min(Date.parse(s.expires_at) || 0, s.created_at ? Date.parse(s.created_at) + SESSION_MAX_DAYS * 864e5 : Infinity, s.ends_by ? Date.parse(s.ends_by) || 0 : Infinity);
 
-export function hashPassword(pw: string): string {
+// Passwords are kept as scrypt with N=2^15, r=8, p=3: one of the settings OWASP lists as equal to N=2^17, r=8, p=1,
+// with a quarter of the memory (32 MB a hash), which matters on one small server. The settings are written into the
+// stored value ("scrypt2$N$r$p$salt$hash"), so they can be raised later. A value from before ("scrypt$salt$hash",
+// Node's defaults N=2^14, r=8, p=1) is still checked and is replaced at the next sign-in that types it right
+// (needsRehash). The work runs on Node's thread pool, not on the thread that answers every other request.
+export const SCRYPT = { N: 2 ** 15, r: 8, p: 3 };
+const scrypt = (pw: string, salt: Buffer, o: { N: number; r: number; p: number }): Promise<Buffer> =>
+  new Promise((resolve, reject) => crypto.scrypt(pw, salt, 64, { ...o, maxmem: 256 * o.N * o.r + 4 * 1024 * 1024 }, (e, k) => (e ? reject(e) : resolve(k))));
+
+export async function hashPassword(pw: string): Promise<string> {
   const salt = crypto.randomBytes(16);
-  return `scrypt$${salt.toString('hex')}$${crypto.scryptSync(pw, salt, 64).toString('hex')}`;
+  const { N, r, p } = SCRYPT;
+  return `scrypt2$${N}$${r}$${p}$${salt.toString('hex')}$${(await scrypt(pw, salt, SCRYPT)).toString('hex')}`;
 }
-export function checkPassword(pw: string, stored: string): boolean {
-  const [, salt, hash] = stored.split('$');
-  if (!salt || !hash) return false;
-  const a = crypto.scryptSync(pw, Buffer.from(salt, 'hex'), 64);
-  const b = Buffer.from(hash, 'hex');
+// The settings a stored value was made with, or null for a value that is no password hash.
+function settingsOf(stored: string): { N: number; r: number; p: number; salt: string; hash: string } | null {
+  const parts = String(stored || '').split('$');
+  if (parts[0] === 'scrypt' && parts.length === 3) return { N: 2 ** 14, r: 8, p: 1, salt: parts[1], hash: parts[2] };
+  if (parts[0] === 'scrypt2' && parts.length === 6) {
+    const [N, r, p] = parts.slice(1, 4).map(Number);
+    // Only settings this code writes: anything else is refused rather than run with settings from the database.
+    if (![2 ** 14, 2 ** 15, 2 ** 16, 2 ** 17].includes(N) || r !== 8 || !(p >= 1 && p <= 8)) return null;
+    return { N, r, p, salt: parts[4], hash: parts[5] };
+  }
+  return null;
+}
+export async function checkPassword(pw: string, stored: string): Promise<boolean> {
+  const s = settingsOf(stored);
+  if (!s || !s.salt || !s.hash) return false;
+  const a = await scrypt(pw, Buffer.from(s.salt, 'hex'), s);
+  const b = Buffer.from(s.hash, 'hex');
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
+/** Whether a stored value was made with weaker settings than today's, so the next right password replaces it. */
+export const needsRehash = (stored: string): boolean => {
+  const s = settingsOf(stored);
+  return !!s && (s.N !== SCRYPT.N || s.r !== SCRYPT.r || s.p !== SCRYPT.p);
+};
+// An address with no login is answered in the same time as one with a login: the same work is done on this value.
+let dummy: Promise<string> | null = null;
+export const dummyCheck = async (pw: string) => checkPassword(pw, await (dummy ??= hashPassword('no login has this password')));
 // A login made by signing in with Google or Microsoft has no password until its owner chooses one. This is stored
 // in the password's place. It is not the hash of anything, so nothing typed into a password box matches it.
 export const NO_PASSWORD = '!';
-export const hasPassword = (u: any): boolean => typeof u?.password_hash === 'string' && u.password_hash.startsWith('scrypt$');
+export const hasPassword = (u: any): boolean => typeof u?.password_hash === 'string' && /^scrypt2?\$/.test(u.password_hash);
 
 // The first time somebody proves that the address of a login is theirs (Google or Microsoft vouches for it, or they
 // open the reset link we sent there), everything attached to the login before that moment was attached by someone
@@ -50,16 +80,39 @@ export function cutEarlierAccess(userId: string): string[] {
   return gone;
 }
 
+// Over https the session cookie is called __Host-ts_session (live-infra-11). A browser keeps a cookie of that name
+// only when this very host set it, with Secure, Path=/ and no Domain, so a page on another host under the same domain
+// (a forgotten test site, say) cannot plant a session of its own choosing in someone's browser. Plain http (a server
+// on a laptop, the tests) keeps the old name, which browsers would refuse with the prefix.
+export const HOST_SESSION_COOKIE = `__Host-${SESSION_COOKIE}`;
+// Browsers signed in before the rename still carry the old name. It is read until this date, about one
+// SESSION_MAX_DAYS after the change (2026-11-30), so nobody is signed out by it; from then over https only the new name.
+export const OLD_SESSION_COOKIE_UNTIL = '2027-03-01T00:00:00.000Z';
+const cookieName = (name: string, secure: boolean) => (name === SESSION_COOKIE && secure ? HOST_SESSION_COOKIE : name);
 export function cookie(name: string, value: string, maxAgeSec: number, secure: boolean): string {
-  return `${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}${secure ? '; Secure' : ''}`;
+  return `${cookieName(name, secure)}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}${secure ? '; Secure' : ''}`;
 }
-export function readCookie(req: Request, name: string): string | null {
+function rawCookie(req: Request, name: string): string | null {
   for (const part of (req.headers.get('cookie') || '').split(';')) {
     const i = part.indexOf('=');
     if (i > 0 && part.slice(0, i).trim() === name) return decodeURIComponent(part.slice(i + 1).trim());
   }
   return null;
 }
+/** A cookie by name. The session cookie is the __Host- one where there is one; the old name only over plain http, or
+ * until OLD_SESSION_COOKIE_UNTIL. */
+export function readCookie(req: Request, name: string): string | null {
+  if (name !== SESSION_COOKIE) return rawCookie(req, name);
+  const hosted = rawCookie(req, HOST_SESSION_COOKIE);
+  if (hosted) return hosted;
+  const https = (req.headers.get('x-forwarded-proto') || new URL(req.url).protocol.replace(':', '')).split(',')[0].trim() === 'https';
+  return !https || Date.now() < Date.parse(OLD_SESSION_COOKIE_UNTIL) ? rawCookie(req, SESSION_COOKIE) : null;
+}
+/** The session token in a Set-Cookie line this answer is about to send, under either name. */
+export const sessionInSetCookie = (line: string): string | null => {
+  for (const n of [HOST_SESSION_COOKIE, SESSION_COOKIE]) if (line.startsWith(`${n}=`)) return decodeURIComponent(line.slice(n.length + 1).split(';')[0]);
+  return null;
+};
 
 export function createSession(userId: string, accountId: string, secure: boolean): string {
   const t = token();

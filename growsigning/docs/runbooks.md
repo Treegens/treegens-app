@@ -22,7 +22,10 @@ backup without its keys anywhere is lost.
 
 If `APP_SECRET` was never set, the server made one and keeps it in the file `secret` in the data folder. Read it
 from there now, put it in your secret store, and set `APP_SECRET` to it. `scripts/backup.mjs` leaves that file out
-and says so in capital letters every time.
+and says so in capital letters every time. A snapshot of the whole disk (the daily snapshots of a
+hosting company) does not leave it out: until `APP_SECRET` is set, every such snapshot holds the database and its
+secret together. Once `APP_SECRET` holds the same value and the server has restarted, the server removes the file
+itself (it says so in the log), and nothing else changes. A production server says at start while the file is in use.
 
 ## Making a backup
 

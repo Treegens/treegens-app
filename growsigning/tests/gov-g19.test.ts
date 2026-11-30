@@ -350,9 +350,13 @@ const sendFiles = (c: Client, files: { name: string; data: Uint8Array; type?: st
 
 let dora: Client;
 let doraRecs: any[];
+// The lease exactly as it was brought in: pdf-lib writes the time into a file it makes, so one made again later
+// can differ by a second and is then another file.
+let leaseKept: Buffer;
 test('4. DocuSign PDFs and the envelope CSV come in as archived records with the banner, matched by envelope ID', async () => {
   dora = await signUp('Dora Docusign', 'dora@g19.example', '198.51.100.9');
   const lease = await combinedPdf('3F2504E0-4F89-11D3-9A0C-0305E82C3301', 'Lease for Unit 4');
+  leaseKept = lease;
   const out = await combinedPdf('7C9E6679-7425-40DE-944B-E07FC1F90AE7', 'Contractor agreement, still out', 'Sent');
   const bare = await combinedPdf('11111111-2222-4333-8444-555555555555', 'Signed elsewhere, no certificate', 'Completed', false);
   const csv = fs.readFileSync(path.join(FIX, 'envelopes.csv'));
@@ -386,7 +390,7 @@ test('4. DocuSign PDFs and the envelope CSV come in as archived records with the
 });
 
 test('4. /verify on an imported file: never "completed here", says where it was signed', async () => {
-  const lease = await combinedPdf('3F2504E0-4F89-11D3-9A0C-0305E82C3301', 'Lease for Unit 4');
+  const lease = leaseKept;
   const f = new FormData();
   f.append('file', new Blob([new Uint8Array(lease)], { type: 'application/pdf' }), 'x.pdf');
   const v = (await new Client().call('POST', '/public/verify', f)).data;

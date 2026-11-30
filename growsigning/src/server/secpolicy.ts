@@ -22,7 +22,7 @@
 //
 // Not here on purpose: passwords that expire, rules about capitals and digits, security questions
 // (src/lib/signinrules.ts says why).
-import { all, get, run } from './db.ts';
+import { all, get, run, linkKey } from './db.ts';
 import { bad, now, sha256, HttpError } from './util.ts';
 import { record, settingsChanged } from './seclog.ts';
 import { pwnedLookup } from './pwned.ts';
@@ -54,7 +54,7 @@ export function passwordRuleFor(userId: string | null, alsoAccounts: (string | n
 
 /** The account an invitation leads to, or null: for the rule of the team someone is joining. */
 export const inviteAccount = (tokenText: unknown): string | null =>
-  (typeof tokenText === 'string' && tokenText ? get('SELECT account_id FROM invites WHERE token=? AND accepted_at IS NULL', tokenText)?.account_id : null) || null;
+  (typeof tokenText === 'string' && tokenText ? get('SELECT account_id FROM invites WHERE token_key=? AND accepted_at IS NULL', linkKey(tokenText))?.account_id : null) || null;
 
 /**
  * Refuses a new password that is too short for this person's teams, or that is in the list of leaked passwords.

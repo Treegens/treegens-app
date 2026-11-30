@@ -117,6 +117,39 @@ const decodePart = (s: string) => {
   }
 };
 
+// How large a request body may be. A body is read only up to its limit, whatever the request says its length is, so
+// a few huge requests cannot use up the memory of the one server process. JSON from a page that needs no sign-in
+// carries at most a signature, initials and a stamp picture; signed in, the largest is a DocuSign export with its
+// documents inside. A file upload (multipart) is read by the route with its own limit (formCapped).
+export const BODY_MAX = { publicJson: 8_000_000, userJson: 40_000_000, publicAny: 30_000_000, userAny: 320_000_000 };
+const tooLarge = (max: number) => new HttpError(413, `The request is larger than ${Math.round(max / 1e6)} MB, the most this call takes. Nothing was saved.`, { code: 'too_large' });
+
+/** The body as bytes, refused past `max` bytes whatever the request says its length is. */
+export async function readCapped(req: Request, max: number): Promise<Buffer> {
+  if (Number(req.headers.get('content-length') || 0) > max) throw tooLarge(max);
+  if (!req.body) return Buffer.alloc(0);
+  const reader = req.body.getReader();
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > max) {
+      await reader.cancel().catch(() => {});
+      throw tooLarge(max);
+    }
+    parts.push(value);
+  }
+  return Buffer.concat(parts);
+}
+
+/** A multipart form, read only up to `max` bytes. Null when the body is not a form. */
+export async function formCapped(req: Request, max: number): Promise<FormData | null> {
+  const raw = await readCapped(req, max);
+  return new Response(new Uint8Array(raw), { headers: { 'content-type': req.headers.get('content-type') || '' } }).formData().catch(() => null);
+}
+
 export async function handle(req: Request): Promise<Response> {
   const url = new URL(req.url);
   const path = url.pathname.replace(/^\/api/, '') || '/';
@@ -136,6 +169,8 @@ export async function handle(req: Request): Promise<Response> {
       if (r.method !== req.method) continue;
       const m = r.re.exec(path);
       if (!m) continue;
+      // A body said to be larger than any call takes is refused before anything is read.
+      if (Number(req.headers.get('content-length') || 0) > (r.level === 'public' ? BODY_MAX.publicAny : BODY_MAX.userAny)) throw tooLarge(r.level === 'public' ? BODY_MAX.publicAny : BODY_MAX.userAny);
       const auth = authenticate(req, r.level !== 'public');
       // The sender screen inside a customer's app reaches its one draft and nothing else (embed.ts).
       if (auth?.via === 'embed') assertEmbedRoute(auth, r.method, r.path, Object.fromEntries(r.keys.map((k, i) => [k, decodePart(m[i + 1])])));
@@ -178,8 +213,9 @@ export async function handle(req: Request): Promise<Response> {
         actor: { name: auth ? `${auth.user.name} <${auth.user.email}>` : 'Anonymous', ip, ua }, ip, ua,
         secure: proto === 'https', origin, cookies,
         body: async () => {
+          const raw = await readCapped(req, r.level === 'public' ? BODY_MAX.publicJson : BODY_MAX.userJson);
           try {
-            const b = await req.json();
+            const b = JSON.parse(raw.toString('utf8'));
             if (!b || typeof b !== 'object') throw 0;
             return b;
           } catch {

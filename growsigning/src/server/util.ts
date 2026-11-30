@@ -97,3 +97,5 @@ export const setOrigin = (o: string) => {
   }
 };
 export const baseUrl = (): string => (process.env.APP_URL || g.__tsorigin || 'http://localhost:3000').replace(/\/$/, '');
+/** How many days a team invitation can be used. After that it is refused, and an admin sends a new one. */
+export const INVITE_DAYS = 14;

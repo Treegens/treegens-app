@@ -1,4 +1,4 @@
-import { get, run, all } from './db.ts';
+import { get, run, all, linkKey } from './db.ts';
 import { bad, id, token, now, isEmail, str, baseUrl, checkCode, rateLimit } from './util.ts';
 import { sendMail } from './mail.ts';
 import { audit, senderOf, emailRefusal, loadEnvelope, samePerson, mixesAlphabets, type Actor } from './envelopes.ts';
@@ -254,10 +254,10 @@ export async function alsoDelegate(e: any, r: any, kind: string): Promise<void> 
  */
 export function delegateLinkOf(tok: string): any {
   if (!tok) return null;
-  const l = get('SELECT * FROM delegate_links WHERE token=?', tok);
+  const l = get('SELECT * FROM delegate_links WHERE token_key=?', linkKey(tok));
   if (l) return l;
-  const p = get('SELECT * FROM delegate_links WHERE for_token=? ORDER BY created_at DESC LIMIT 1', tok);
-  if (!p || get('SELECT 1 x FROM recipients WHERE token=?', tok)) return null;
+  const p = get('SELECT * FROM delegate_links WHERE for_token_key=? ORDER BY created_at DESC LIMIT 1', linkKey(tok));
+  if (!p || get('SELECT 1 x FROM recipients WHERE token_key=?', linkKey(tok))) return null;
   return { ...p, as_person: true };
 }
 
@@ -347,9 +347,9 @@ export function delegateTakeOn<T extends { e: any; r: any; actor: Actor }>(x: T,
   const t = now();
   const done = run(`UPDATE recipients SET name=?, email=?, token=?, check_code=?, delegate_verify_was=COALESCE(verify, ''), verify='email_code', checked_at=?, checked_how=?, checked_for=?, delegate_link_id=?, delegate_for=?, delegate_for_email=?, delegate_at=?,
       signature_png=NULL, initials_png=NULL, viewed_at=COALESCE(?, viewed_at, ?), ip=?, user_agent=?, sender_name=NULL, self_name=NULL, tz=NULL, muted=0, text_link=0, wa_link=0, complained_at=NULL, bounced_at=NULL
-    WHERE id=? AND token=? AND delegate_link_id IS NULL AND consent_at IS NULL AND touched_at IS NULL AND status IN ('sent','viewed') AND (SELECT status FROM envelopes WHERE id=recipients.envelope_id)='sent'`,
+    WHERE id=? AND token_key=? AND delegate_link_id IS NULL AND consent_at IS NULL AND touched_at IS NULL AND status IN ('sent','viewed') AND (SELECT status FROM envelopes WHERE id=recipients.envelope_id)='sent'`,
   l.name, l.email, l.token, l.check_code, l.checked_at, l.checked_how, l.checked_at ? linkStamp({ id: x.r.id, token: l.token, person_gen: x.r.person_gen }) : null, l.id, l.for_name, l.for_email, t,
-  l.viewed_at, t, x.actor.ip || null, (x.actor.ua || '').slice(0, 300) || null, x.r.id, l.for_token).changes;
+  l.viewed_at, t, x.actor.ip || null, (x.actor.ua || '').slice(0, 300) || null, x.r.id, linkKey(l.for_token)).changes;
   if (!done) throw bad(`${l.for_name} has started on this themselves, or it changed a moment ago, so it was not taken on. Open your link again to see where it stands.`, 409, { code: 'taken' });
   run("UPDATE fields SET value=prefill WHERE recipient_id=? AND readonly=0 AND type!='note'", x.r.id);
   const actor = { ...x.actor, name: `${l.name}, for ${l.for_name} <${l.email}>` };

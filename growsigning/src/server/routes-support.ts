@@ -37,7 +37,7 @@ const desk = (): string[] => (supportEmail() ? [supportEmail()!] : operatorEmail
 // Everyone who answers, for a request that is late.
 const everyone = (): string[] => [...new Set([(supportEmail() || '').toLowerCase(), ...operatorEmails()].filter(Boolean))];
 const operator = (c: Ctx) => {
-  if (!isOperator(c.user)) throw new HttpError(404, 'Not found');
+  if (!isOperator(c.user, c.auth)) throw new HttpError(404, 'Not found');
 };
 const person = (c: Ctx) => {
   if (c.auth?.via === 'api_key') throw new HttpError(403, 'An API key cannot read or answer help requests. That needs a person signed in to the app.');

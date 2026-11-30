@@ -28,7 +28,12 @@ export function plain(s: any): string {
 // sign stands in for one ("PayPa1", "Micr0soft", "Rnicrosoft"), and when it is glued to other words ("PayPalBilling",
 // "MyPayPal"). Some brands are also everyday words or family names: those are told apart by what stands beside them.
 const BRANDS: [name: string, everyday: boolean][] = [['PayPal', false], ['Microsoft', false], ['Coinbase', false], ['Venmo', false], ['Geek Squad', false],
-  ['Norton', true], ['McAfee', true], ['Apple', true], ['Amazon', true], ['Zelle', true], ['Best Buy', true]];
+  ['Norton', true], ['McAfee', true], ['Apple', true], ['Amazon', true], ['Zelle', true], ['Best Buy', true],
+  // The names most copied in e-signature phishing: e-signature and file services (our own name too), banks, parcel
+  // firms, streaming and the big platforms.
+  ['DocuSign', false], ['GrowSigning', false], ['Dropbox', false], ['Netflix', false], ['Spotify', false], ['Wells Fargo', false], ['Bank of America', false], ['Citibank', false],
+  ['HSBC', false], ['Barclays', false], ['FedEx', false], ['USPS', false], ['DHL', false], ['Facebook', false], ['Instagram', false], ['Google', false],
+  ['Adobe', true], ['Chase', true], ['UPS', true], ['Meta', true], ['Royal Mail', true]];
 const STAND_IN: Record<string, string> = { a: 'a@4', b: 'b8', e: 'e3', g: 'g9', i: 'i1!|', l: 'l1|', o: 'o0', s: 's5$', t: 't7', z: 'z2' };
 const cls = (ch: string) => (ch === 'm' ? `(?:[m${ANY}]|rn)` : `[${STAND_IN[ch] || ch}${ANY}]`);
 const letters = (word: string) => [...word.toLowerCase().replace(/[^a-z]/g, '')];

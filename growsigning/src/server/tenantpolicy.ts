@@ -17,7 +17,7 @@
 // the designer's notes gov-G01 and gov-G20). What DEPLOYMENT_PROFILE=government changes is elsewhere: the record never
 // carries trees (above), and no hosted AI service is ever used, so a model answers only once the operator points the
 // chat at one of their own (chatModelOn in src/lib/chatprovider.ts).
-import { get, run } from './db.ts';
+import { get, run, linkKey } from './db.ts';
 import { isGovernment } from '../lib/deployment.ts';
 import { chatModelOn } from '../lib/chatprovider.ts';
 import { refuseLoosening } from './orgs.ts';
@@ -69,7 +69,7 @@ export const aiAnswersFor = (accountId: string | null | undefined): boolean => c
 /** The account behind a signing link, or null for a link that does not exist. */
 export function accountOfLink(token: string | null | undefined): string | null {
   if (!token) return null;
-  return get('SELECT e.account_id x FROM recipients r JOIN envelopes e ON e.id=r.envelope_id WHERE r.token=?', String(token))?.x || null;
+  return get('SELECT e.account_id x FROM recipients r JOIN envelopes e ON e.id=r.envelope_id WHERE r.token_key=?', linkKey(String(token)))?.x || null;
 }
 
 /** Writes what an admin chose. Returns what it was and what it is, for the account's history. */

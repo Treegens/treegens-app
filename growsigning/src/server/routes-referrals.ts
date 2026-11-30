@@ -49,6 +49,6 @@ route('POST', '/public/referral-emails', (c) => {
 
 // Who invited whom, for the operators: every invite, where it stands and why, newest first.
 route('GET', '/operator/referrals', (c) => {
-  if (!isOperator(c.user)) throw new HttpError(404, 'Not found');
+  if (!isOperator(c.user, c.auth)) throw new HttpError(404, 'Not found');
   return { on: referralsOn(), referrals: referralRecord(Number(c.q.get('limit')) || 200, str(c.q.get('account_id'), 80) || undefined) };
 });

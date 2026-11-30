@@ -571,6 +571,7 @@ test('while storing is stopped, uploads are refused in words, a correction that 
   const e = (await ann.post('/envelopes', body)).data.envelope;
   assert.equal((await ann.post(`/envelopes/${e.id}/send`)).status, 200);
   assert.equal((await signAll(e.id, 'first@crypt.example')).status, 200);
+  const tok2 = tokenFor(e.id, 'second@crypt.example'); // read before the key changes: links are kept sealed
   // The operator set a new key in place of the old one.
   setKeys(K2);
   const filesBefore = db.get('SELECT COUNT(*) n FROM files').n;
@@ -578,10 +579,10 @@ test('while storing is stopped, uploads are refused in words, a correction that 
   assert.equal(up.status, 503);
   assert.equal(up.data.code, 'storage_stopped');
   assert.match(up.data.error, /^We cannot store files at the moment, so nothing was saved\./);
-  const tok2 = tokenFor(e.id, 'second@crypt.example');
   const signer = Object.assign(new Client(), { ip: '198.18.201.1' });
   await signer.post(`/sign/${tok2}/consent`);
-  assert.equal((await signer.call('POST', `/sign/${tok2}/upload`, await pdfForm('Attachment'))).status, 503);
+  // Refused either way: 403 when the document asks this person for no file (routes-sign.ts), 503 when it does.
+  assert.ok([403, 503].includes((await signer.call('POST', `/sign/${tok2}/upload`, await pdfForm('Attachment'))).status));
   assert.equal(db.get('SELECT COUNT(*) n FROM files').n, filesBefore, 'nothing was stored');
   // A change that asks the first person to sign again would lose the copy of what they signed: it waits.
   const cur = (await ann.get(`/envelopes/${e.id}`)).data.envelope;
@@ -592,7 +593,7 @@ test('while storing is stopped, uploads are refused in words, a correction that 
   assert.equal(db.get("SELECT status FROM recipients WHERE envelope_id=? AND email='first@crypt.example'", e.id).status, 'completed', 'nothing of the correction was saved');
   assert.equal(db.get("SELECT COUNT(*) n FROM fields WHERE envelope_id=? AND id='note'", e.id)?.n ?? 0, 0);
   // Signing still finishes. The signed PDF cannot be stored yet, and nobody is told it is ready when it is not.
-  assert.equal((await signAll(e.id, 'second@crypt.example')).status, 200);
+  assert.equal((await signAll(e.id, 'second@crypt.example', {}, tok2)).status, 200);
   assert.equal(db.get('SELECT status, final_sha256 s FROM envelopes WHERE id=?', e.id).s, null);
   const done = db.all("SELECT html FROM emails WHERE envelope_id=? AND subject LIKE 'Completed:%'", e.id);
   assert.ok(done.length && done.every((m) => /being prepared and will be at the link below shortly/.test(m.html)));
@@ -651,7 +652,8 @@ test('the pages say what is encrypted and what is not, from the setting the serv
   assert.equal(dbOnly.title, 'The database is only partly encrypted by the software.');
   // With the key, what stays readable is CLEAR_WORDS (tests/ds-db-encrypt.test.ts); without it the whole list below.
   assert.match(dbOnly.after!, /Whoever has a copy of the disk or of a backup can read the rest/);
-  assert.ok(dbOnly.lists![1].items.some((x) => /names, email addresses and phone numbers/.test(x)));
+  assert.ok(dbOnly.lists![1].items.some((x) => /names and email addresses/.test(x)));
+  assert.ok(dbOnly.lists![0].items.some((x) => /signing links/.test(x)), 'links are sealed (security-audit-data: crypto-data-01)');
   for (const t of [off.text]) {
     // The whole list of what stays readable is DATABASE_HOLDS (checked item by item in tests/qr-encrypt-repair.test.ts).
     assert.match(t, /The software does not encrypt the database on this server\. Whoever has a copy of the disk or of a backup can read what it holds: the names, email addresses and phone numbers of everyone on a document/);

@@ -21,7 +21,7 @@ route('GET', '/public/billing-mode', (c) => {
 }, 'public');
 
 const operator = (c: Ctx) => {
-  if (!isOperator(c.user)) throw new HttpError(404, 'Not found');
+  if (!isOperator(c.user, c.auth)) throw new HttpError(404, 'Not found');
   return `${c.user.name} <${c.user.email}>`;
 };
 

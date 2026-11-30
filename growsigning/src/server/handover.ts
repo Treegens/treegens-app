@@ -71,6 +71,25 @@ route('POST', '/auth/unlock', async (c) => {
   const password = str((await c.body().catch(() => ({}))).password, 200);
   // Each check costs the server real work, and one address has no business trying more than a few devices' locks.
   rateLimit(`unlock:${c.ip}`, 30, 900_000);
+  // The password is checked off the main thread (auth.ts), so tries for one browser could overlap: a right one still
+  // being checked while a fifth wrong one signs the browser out. Tries for one browser are taken one at a time, in
+  // the order they came, as when the check held the thread.
+  return inTurn(readCookie(c.req, SESSION_COOKIE) || c.ip, () => unlockTry(c, password));
+}, 'public');
+
+const turns: Map<string, Promise<unknown>> = ((globalThis as any).__sgUnlockTurns ??= new Map());
+async function inTurn<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const before = turns.get(key) || Promise.resolve();
+  const mine = before.catch(() => {}).then(fn);
+  turns.set(key, mine);
+  try {
+    return await mine;
+  } finally {
+    if (turns.get(key) === mine) turns.delete(key);
+  }
+}
+
+async function unlockTry(c: Ctx, password: string) {
   const s = lockedSession(c.req);
   if (!s) throw bad('This browser is not locked. If you are not signed in any more, sign in again.', 409, { code: 'not_locked' });
   rateLimit(`unlock:${s.id}`, 20, 900_000);
@@ -83,7 +102,7 @@ route('POST', '/auth/unlock', async (c) => {
   // the last try is used, the lock is shut for everyone and the browser is signed out.
   const tryNo = Number(get('UPDATE sessions SET unlock_tries=unlock_tries+1 WHERE id=? AND locked_at IS NOT NULL AND unlock_tries < ? RETURNING unlock_tries n', s.id, HAND_OVER_TRIES)?.n || 0);
   if (!tryNo) return signOut(c, s.id);
-  if (!checkPassword(password, u.password_hash)) {
+  if (!await checkPassword(password, u.password_hash)) {
     if (tryNo >= HAND_OVER_TRIES) return signOut(c, s.id);
     const left = HAND_OVER_TRIES - tryNo;
     throw bad(`That password is not right, so the account stays locked on this device. ${left === 1 ? 'One more try' : `${left} more tries`}, then this browser is signed out.`, 401, { code: 'wrong_password', tries_left: left });
@@ -94,4 +113,4 @@ route('POST', '/auth/unlock', async (c) => {
   // The device is back with its owner: nobody signing in person holds it any more (handlive.ts).
   clearHand(c);
   return { ok: true, envelope_id: note(s).envelope_id || null };
-}, 'public');
+}

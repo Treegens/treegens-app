@@ -45,10 +45,12 @@ const unlockAll = (host: Client, passwords: string[]) =>
     .then(async (r) => ({ status: r.status, ...(await r.json()), cleared: r.headers.getSetCookie().some((x) => /^ts_session=;.*Max-Age=0/.test(x)) }))));
 // How many passwords the server actually compared: every check runs scrypt once.
 function counting<T>(fn: () => Promise<T>): Promise<{ out: T; checked: number }> {
-  const real = crypto.scryptSync;
+  // Passwords are checked with the async crypto.scrypt (src/server/auth.ts); scryptSync is counted too, for older code.
+  const real = crypto.scryptSync, realAsync = crypto.scrypt;
   let checked = 0;
   (crypto as any).scryptSync = (...a: any[]) => (checked++, (real as any)(...a));
-  return fn().then((out) => ({ out, checked }), (e) => Promise.reject(e)).finally(() => ((crypto as any).scryptSync = real));
+  (crypto as any).scrypt = (...a: any[]) => (checked++, (realAsync as any)(...a));
+  return fn().then((out) => ({ out, checked }), (e) => Promise.reject(e)).finally(() => ((crypto as any).scryptSync = real, (crypto as any).scrypt = realAsync));
 }
 
 test('forty wrong passwords sent at once on a handed-over device get five checks, and the fifth wrong one signs the browser out', async () => {

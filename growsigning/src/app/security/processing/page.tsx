@@ -1,13 +1,13 @@
 import Link from 'next/link';
 import { PublicNav, PublicFooter } from '@/components/Public';
 import { dataPlace, notSaid } from '@/lib/dataplace';
-import { CLOSE_GRACE_DAYS, CLOSING_REMINDER_DAYS, MAIL_COPY_DAYS, DELETED_WITH_ACCOUNT, KEPT_AFTER_DELETION, powerformIdleHours } from '@/lib/policy';
+import { CLOSE_GRACE_DAYS, CLOSING_REMINDER_DAYS, MAIL_COPY_DAYS, DELETED_WITH_ACCOUNT, KEPT_AFTER_DELETION, powerformIdleHours, UNCONFIRMED_DAYS } from '@/lib/policy';
 import { mailEventsOn, BOUNCE_WARN_DAYS } from '@/lib/policy';
 import { ProcessorTable, Stated } from '../DataPlace';
 import { PrintButton } from './PrintButton';
 import { CHAT_KEPT_PAGE } from '@/lib/chat';
 import { CHAT_NOT_TRAINED, chatTermsLine, modelLine } from '@/lib/chatboundary';
-import { chatProvider } from '@/lib/chatprovider';
+import { chatProvider, openRouterLine } from '@/lib/chatprovider';
 import { readPossible, READ_SENT, READ_KEPT, READ_ALSO } from '@/lib/aiassist';
 import { dayText } from '@/lib/dates';
 import { fileEncryptionOn, PROCESSING_ENCRYPTED, databaseText, processingNotDone } from '@/lib/storedfiles';
@@ -50,6 +50,10 @@ export default function ProcessingSummary() {
           <li><b>The people you send to</b> get what you send them, and keep their own copy of what they signed.</li>
         </ul>
 
+        {/* privacy-06: the signing page links here ("Your data", src/components/sign/parts.tsx). */}
+        <h2 id="signers">If you were asked to sign</h2>
+        <p>You did not choose this service: the person who sent you the document did. That sender, and the account they sent it from, decide about the document and what is recorded with it. Ask them for a copy of it, or for it to be deleted: they are the one to ask, and they can do both here. This server stores it for them{d.region ? <>, in {d.region}</> : null}{d.operator ? <>, and is run by {d.operator}</> : null}.</p>
+        <p>What is recorded about you: your name and email address as the sender typed them (and a phone number, if the sender asked for a text message code), the time of each step, the internet address of your connection, the type of browser you used, the time zone of your device, and what you filled in and signed. The sender and the admins of their account see all of it, in the document&apos;s history. It stays for as long as they keep the document, or until their account deletes it, as the rules below say. Every email to you goes through the mail provider listed further down.</p>
         <h2>What is processed</h2>
         <ul className="pub-list">
           <li><b>About account holders:</b> name, email address, the phone number given when the account was made (used to keep accounts real and to reach its owner about the account, never shared and never used for marketing), a salted hash of the password (never the password), a job title and company if given, a saved signature and initials if saved, team memberships, notification settings, and the time zone their browser reports, which decides the day written for their signers when a signer&apos;s own device says none.</li>
@@ -59,7 +63,7 @@ export default function ProcessingSummary() {
           <li><b>Emails:</b> a copy of every email this server sends, and whether the mail server took it.{mailEventsOn() && ' Afterwards, what the mail provider tells us about it: that it reached the recipient\'s mail server, came back, or was marked as spam, with the reason the mail server gave. That reason is seen only by the people who run this service; senders are told what it means in our own words.'}</li>
           <li><b>Payments, if you pay:</b> what was paid, refunded and bought, and the provider&apos;s reference for it. A full card number never reaches this server.</li>
           <li><b>Help requests:</b> what was written, by whom, and the answers.</li>
-          <li><b>The help chat:</b> {CHAT_KEPT_PAGE}{chatAt && d.processors.some((p) => p.id === 'chat') ? ` What is typed into it goes to the help chat provider in the table below, to be answered. ${modelLine(chatAt)} ${chatAt.inside ? CHAT_NOT_TRAINED : chatTermsLine(chatAt.name, chatAt.style === 'plain')}` : ' On this server it answers from the built-in help, so nothing typed into it leaves the server.'}</li>
+          <li><b>The help chat:</b> {CHAT_KEPT_PAGE}{chatAt && d.processors.some((p) => p.id === 'chat') ? ` What is typed into it goes to the help chat provider in the table below, to be answered. ${modelLine(chatAt)} ${chatAt.inside ? CHAT_NOT_TRAINED : chatAt.style === 'openrouter' ? openRouterLine() : chatTermsLine(chatAt.name, chatAt.style === 'plain')}` : ' On this server it answers from the built-in help, so nothing typed into it leaves the server.'}</li>
           {/* Writing a document in the app (src/server/writedoc.ts) uses the same model and settings as the help chat. */}
           {/* AI help when sending and signing (src/server/aiassist.ts), with the same model and settings. */}
           {d.processors.some((p) => p.id === 'chat') && readPossible() && <li><b>AI help when sending and signing:</b> {READ_SENT} {READ_KEPT}</li>}
@@ -79,7 +83,13 @@ export default function ProcessingSummary() {
           <li><b>An unfinished start from a public form</b> is closed after {powerformIdleHours()} hours without anyone touching it.</li>
           <li><b>A file dropped on <Link href="/verify">Verify a document</Link></b> is not stored.</li>
           <li><b>A closed account</b> is kept for {CLOSE_GRACE_DAYS} days so that it can be brought back, with an email to its owner {CLOSING_REMINDER_DAYS} days before the end, and is then deleted. You can also delete it at once.</li>
+          {/* src/server/routes-trust.ts purgeUnconfirmed, from the daily timer. */}
+          <li><b>A login whose email address was never confirmed</b>, that belongs to no team and sent nothing, is deleted after {UNCONFIRMED_DAYS} days, with whatever was set up in it.</li>
+          {/* PRAGMA secure_delete in src/server/db.ts, and the write-ahead log emptied after each deletion. */}
+          <li><b>What is deleted is overwritten</b> in the database file, so it cannot be read back from the free space of the file. A copy of the disk made before the deletion still holds it until that copy is gone (see Backups).</li>
           <li><b>Backups:</b> <Stated value={d.backups} what="whether and where backups are kept" /></li>
+          {/* privacy-missed-4: src/server/mail.ts logs the number of an email, never its address. */}
+          <li><b>The server log</b> is kept by the hosting company, for as long as the host keeps logs, and is outside export and deletion here. It is for faults: when an email cannot be handed to the mail provider, the log names the email by its number, not by its address.</li>
         </ul>
 
         <h2>How it is deleted</h2>

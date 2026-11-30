@@ -61,6 +61,9 @@ import { howCertLines, unfinishedMark } from './switches.ts';
 // Signed on paper: the scan after a divider page, the places that point to it, the certificate lines (paper.ts).
 import { paperSigned, addPaperScans, paperCertLines, paperStatus } from './paper.ts';
 
+/** The sentence under the audit trail heading of every certificate. */
+export const CERT_CHAIN_SENTENCE = 'Each event carries a SHA-256 fingerprint of itself and of the event before it. The chain head below is the last of them. A record changed after this copy was made no longer leads to the same head, so compare it with the copy you were emailed.';
+
 const fontkit: any = (fontkitMod as any).default || fontkitMod;
 const GREEN = rgb(0.12, 0.44, 0.26);
 const INK = rgb(0.11, 0.16, 0.13);
@@ -556,7 +559,9 @@ async function drawCertificate(ctx: Ctx, e: any, audit: any[], sender: any) {
     for (const name of new Set([r.name, r.sender_name, r.self_name].filter(Boolean))) zones.set(labelOf({ ...r, name }), zone);
   }
   s.h2('Audit trail');
-  s.text('Each event is hashed together with the one before it, so the history cannot be edited without breaking the chain.', { size: 7.5, color: MUTED, gap: 4 });
+  // Says what the chain shows and no more: it has no secret key, so whoever can write our database could recompute it
+  // (CHAIN_TRUTH in src/lib/evidence.ts). What a reader can check is the head against a copy made earlier.
+  s.text(CERT_CHAIN_SENTENCE, { size: 7.5, color: MUTED, gap: 4 });
   if (e.hidden_documents?.length) s.text(TRAIL_NAMES_NOTE, { size: 7.5, color: MUTED, gap: 4 });
   for (const a of audit) {
     s.need(24);

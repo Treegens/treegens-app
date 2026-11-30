@@ -70,17 +70,19 @@ files", under "What is not protected", and on `/security/processing` (`src/lib/d
 | --- | --- | --- |
 | Uploaded documents, signed PDFs, signer attachments, PDFs waiting to be emailed | `DATA_DIR/blobs` (`src/server/filestore.ts`) | Yes, when `FILE_ENCRYPTION_KEY` is set (`src/server/filecrypt.ts`) |
 | Text read from uploaded PDFs, for search | database (`src/server/searchtext.ts`) | Yes, when `FILE_ENCRYPTION_KEY` is set |
-| Names, email addresses, phone numbers, subjects, messages, what people typed into fields, signatures as pictures, comments | database (`src/server/db.ts`) | No |
+| Names and email addresses of the people on a document, subjects, names of documents | database (`src/server/db.ts`) | No |
+| What people typed into fields, signatures as pictures, comments, cover messages, private notes, reasons for voiding and declining, signers' phone numbers, the phone number of a login | database (`src/server/colcrypt.ts`, `SEALED_COLUMNS`) | Yes, when `FILE_ENCRYPTION_KEY` is set: AES-256-GCM per column |
+| Signing links, team invitations, email confirmation links, retired links, access codes | database (`LINK_COLUMNS` and `AUTO_SEALED` in `src/server/colcrypt.ts`) | Yes, when `FILE_ENCRYPTION_KEY` is set. Each link is found by its SHA-256 fingerprint, so a copy of the database holds no link that opens anything. Without the key the links are readable |
 | Audit trail of every envelope: each step, its time, the internet address and the browser | database (`src/server/envelopes.ts`) | No. Hash chained |
 | Security record of every account: sign-ins, failed sign-ins, changes to logins, team and keys | database (`src/server/seclog.ts`) | No. Chained with a keyed hash |
-| Copies of every email and text message sent | database (`src/server/mail.ts`, `src/server/sms.ts`) | No |
+| Copies of every email, text and WhatsApp message sent, with their links | database (`src/server/mail.ts`, `src/server/sms.ts`, `src/server/whatsapp.ts`) | Yes, when `FILE_ENCRYPTION_KEY` is set. The address and subject of each email stay readable |
 | Password hashes, session fingerprints, API key fingerprints | database (`src/server/auth.ts`) | Stored as hashes, never as written |
-| Two-step login secrets | database (`src/server/twostep.ts`) | No |
+| Two-step login secrets, the list of recovery code fingerprints, webhook and click-to-agree signing secrets | database (`src/server/twostep.ts`, `src/server/colcrypt.ts`) | Yes, when `FILE_ENCRYPTION_KEY` is set |
 | Payments: what was paid and the provider's reference, never a card number | database (`src/server/routes-billing.ts`) | No |
 | Help chat: not the conversation (nothing asked or answered is stored), only a count of questions under a keyed fingerprint, for up to two days | database (`src/server/chat.ts`) | Fingerprints only |
 | Help requests written to a person | database (`src/server/routes-support.ts`) | No |
 
-Encrypt the disk. Whoever has the disk or a backup reads everything in the database.
+Encrypt the disk as well. Whoever has the disk or a backup reads everything in the database that this table does not mark as encrypted, and, without `FILE_ENCRYPTION_KEY`, all of it. What is deleted is overwritten in the database file (`PRAGMA secure_delete`, `src/server/db.ts`), so it cannot be read back from the file's free space; a disk snapshot made before the deletion still holds it until that snapshot is gone.
 
 ## Crypto inventory
 
@@ -93,13 +95,13 @@ first.
 
 | Call in the code | What it is used for | Files |
 | --- | --- | --- |
-| `crypto.scryptSync` | Password hashes: scrypt with a random 16-byte salt and a 64-byte result. | `src/server/auth.ts` |
+| `crypto.scrypt` | Password hashes: scrypt with N=2^15, r=8, p=3 (one of the OWASP settings equal to N=2^17, r=8, p=1), a random 16-byte salt and a 64-byte result, run on Node's thread pool. The settings are stored with each hash; a hash made with the older settings (N=2^14, r=8, p=1) is replaced at the next sign-in. | `src/server/auth.ts` |
 | `crypto.createCipheriv` | AES-256-GCM: stored files, and the text read from PDFs, under a key per file; values in the encrypted database columns under a key per column. | `src/server/filecrypt.ts`, `src/server/searchtext.ts`, `src/server/colcrypt.ts` |
 | `crypto.createDecipheriv` | Reading those back; the GCM tag refuses one changed byte. Also opening a seal key in a PKCS#12 file (AES-CBC or 3DES, as the file says). | `src/server/filecrypt.ts`, `src/server/searchtext.ts`, `src/server/p12.ts`, `src/server/colcrypt.ts` |
 | `crypto.hkdfSync` | HKDF-SHA256: the key per file or per text from `FILE_ENCRYPTION_KEY`, a random salt and the file's name; the key per database column from the same key and the table and column. | `src/server/filecrypt.ts`, `src/server/searchtext.ts`, `src/server/colcrypt.ts` |
 | `crypto.pbkdf2Sync` | Opening a PKCS#12 seal key file with its password. | `src/server/p12.ts` |
 | `crypto.createHmac` | HMAC-SHA256 with `APP_SECRET`: signing links, one-time codes kept as keyed hashes, the security record chain, click-to-agree seals, the key id of `FILE_ENCRYPTION_KEY`, a check in a backup that `APP_SECRET` is the same. HMAC-SHA1 for two-step login codes (TOTP, as authenticator apps expect). The PKCS#12 integrity check. Checking the signature on replies and delivery reports from WhatsApp (HMAC-SHA256 with `WHATSAPP_APP_SECRET`, HMAC-SHA1 with `TWILIO_AUTH_TOKEN`, as those providers sign). Checking the signature on payment messages from Stripe Connect (HMAC-SHA256 with `STRIPE_CONNECT_WEBHOOK_SECRET`). HMAC-SHA1 for the one-time code of a cloud seal certificate that asks for one (TOTP, `SEAL_CSC_TOTP_SECRET`). | `src/server/util.ts`, `src/server/clickwrap.ts`, `src/server/filecrypt.ts`, `src/server/twostep.ts`, `src/server/p12.ts`, `src/server/whatsapp.ts`, `src/server/collect.ts`, `scripts/backup.mjs`, `src/server/sealcsc.ts` |
-| `crypto.createHash` | SHA-256: file names by contents, the audit trail chain, session and API key fingerprints, the digest a seal signs, certificate fingerprints, the PKCE challenge of a sign-in, backup manifests, checking a time stamp over the audit trail's chain head. SHA-1 only for the first five characters sent to the leaked-password list and for the certificate ids that OCSP asks for (long-term validation of a seal). | `src/server/util.ts`, `src/server/filecrypt.ts`, `src/server/credits.ts`, `src/server/auditstamp.ts`, `src/server/ltv.ts`, `src/server/oidc.ts`, `src/server/p12.ts`, `src/server/pwned.ts`, `src/server/seal.ts`, `src/server/sealcms.ts`, `src/server/sealkey.ts`, `src/server/sealpdf.ts`, `src/server/tsa.ts`, `src/server/x509.ts`, `scripts/backup.mjs`, `scripts/restore.mjs`, `scripts/sbom.mjs`, `src/server/sealcsc.ts` |
+| `crypto.createHash` | SHA-256: file names by contents, the audit trail chain, session and API key fingerprints, the fingerprints signing links and invitations are found by, the digest a seal signs, certificate fingerprints, the PKCE challenge of a sign-in, backup manifests, checking a time stamp over the audit trail's chain head. SHA-1 only for the first five characters sent to the leaked-password list and for the certificate ids that OCSP asks for (long-term validation of a seal). | `src/server/util.ts`, `src/server/filecrypt.ts`, `src/server/colcrypt.ts`, `src/server/credits.ts`, `src/server/auditstamp.ts`, `src/server/ltv.ts`, `src/server/oidc.ts`, `src/server/p12.ts`, `src/server/pwned.ts`, `src/server/seal.ts`, `src/server/sealcms.ts`, `src/server/sealkey.ts`, `src/server/sealpdf.ts`, `src/server/tsa.ts`, `src/server/x509.ts`, `scripts/backup.mjs`, `scripts/restore.mjs`, `scripts/sbom.mjs`, `src/server/sealcsc.ts` |
 | `crypto.sign` | The digital seal of a completed PDF, when `SEAL_KEY_PEM` is set: RSA-PSS with SHA-256 (2048 bits or more) or ECDSA on P-256. | `src/server/sealkey.ts` |
 | `crypto.verify` | Checking a seal or a time stamp on a PDF; checking revocation answers (OCSP) for long-term validation of a seal; checking the RS256 signature on a Google or Microsoft ID token; checking the signature a cloud signing service (SSL.com eSigner) sends back before it goes into a seal. | `src/server/sealcms.ts`, `src/server/ltv.ts`, `src/server/oidc.ts`, `src/server/sealcsc.ts` |
 | `crypto.randomBytes` | Session tokens, ids, salts and GCM nonces, the server's own secret when `APP_SECRET` is not set, two-step login secrets, time-stamp and OCSP nonces, the document ID of a PDF/A file, the one-time value of a Stripe connect. | `src/server/util.ts`, `src/server/auth.ts`, `src/server/db.ts`, `src/server/filecrypt.ts`, `src/server/searchtext.ts`, `src/server/routes-twostep.ts`, `src/server/tsa.ts`, `src/server/ltv.ts`, `src/server/pdfa.ts`, `src/server/collect.ts`, `scripts/encrypt-files.mjs`, `src/server/colcrypt.ts`, `scripts/encrypt-columns.mjs`, `scripts/setup.mjs` |
@@ -111,7 +113,9 @@ TLS is left to the reverse proxy. Mail goes to the relay with the TLS settings o
 ## Sessions and sign-in
 
 - A session is a random token in a cookie marked HttpOnly and SameSite=Lax, and Secure when the request came over
-  https. The database keeps only its SHA-256 (`src/server/auth.ts`).
+  https. Over https its name is `__Host-ts_session`, which a browser accepts only from this very host, so another
+  host under the same domain cannot plant a session; the old name `ts_session` is still read until 2027-03-01 so
+  nobody was signed out by the change. The database keeps only its SHA-256 (`src/server/auth.ts`).
 - A session that is used moves its end forward, but ends 90 days after sign-in at the latest; one that is not used
   ends 30 days after its last use (`SESSION_DAYS` and `SESSION_MAX_DAYS` in `src/lib/policy.ts`). A person can see
   and end their other sessions. Changing the password signs every other session out.
@@ -125,6 +129,12 @@ TLS is left to the reverse proxy. Mail goes to the relay with the TLS settings o
 - A new password is looked up in a list of leaked passwords, sending only the first five characters of its SHA-1
   (`src/server/pwned.ts`). `PWNED_CHECK=0` switches that off.
 - API keys are kept as fingerprints and carry at most their maker's role (`src/server/auth.ts`).
+- The people who run the server (`OPERATOR_EMAILS`) and the admins of an organisation above accounts reach their
+  pages only signed in to the app with two-step login switched on; a password alone, or an API key, opens none of
+  them (`isOperator` in `src/server/routes-trust.ts`, `orgAdmin` in `src/server/routes-orgs.ts`). When an operator
+  moves an account under an organisation or out of it, and when an organisation names an owner or admin of an
+  account, its current owners and admins are emailed at once; emergency access to a document emails them too. The
+  move does not wait for the owner's consent.
 
 ## Rate limits
 
@@ -133,10 +143,37 @@ Sign-in, codes, access codes, public forms and other public routes are limited p
 so a restart sets them back to zero. The caller's address is read behind `TRUSTED_PROXY_HOPS` proxies; set it
 wrong and the limits count the proxy.
 
+Sign-in counts wrong passwords, not tries: per address and connection, and per address. A browser that signed in to
+the login before carries a cookie that lets it past the count per address, so wrong passwords sent from elsewhere do
+not keep the owner out. An address with no login is answered in the same time as one with a login. Sign-up still
+answers that an address already has a login.
+
+## Reading what others send
+
+- A request body is read only up to a limit, whatever it says its length is: 8 MB of JSON on a route that needs no
+  sign-in, 40 MB signed in, a file upload 27 MB (`src/server/router.ts`).
+- Every PDF from outside (a sender's upload, a signer's attachment, a paper scan, an import) is read first in a
+  worker thread with a memory limit (512 MB) and a time limit (30 seconds). It is refused when a part of it unpacks
+  to more than 8 MB, its page contents together to more than 64 MB, or one page takes more than 4 seconds to read
+  (`src/server/pdfprobe.ts`). Pictures inside a PDF are not counted, since nothing here unpacks them.
+- A signer can upload a file only when the document has an attachment field for them, and an envelope takes at most
+  250 MB of such files.
+- Every page is sent with Strict-Transport-Security (two years, with subdomains, not preloaded), a Permissions-Policy,
+  Cross-Origin-Opener-Policy `same-origin` and a Content-Security-Policy with `object-src 'none'`, `base-uri 'self'`,
+  the frame rules, `script-src 'self' 'unsafe-inline' 'unsafe-eval'` and `connect-src 'self' blob: data:`
+  (`next.config.mjs`, `src/proxy.ts`). So a script from another host does not run and a page cannot send data to
+  another host by fetch, XHR or WebSocket. Inline scripts and eval are still allowed, so the policy does not stop a
+  script injected into a page itself: that needs a nonce, which is not done yet. Answers under `/api/` (except
+  `/api/public/`) carry Cross-Origin-Resource-Policy `same-origin`, and private pages (signing links, forms, the app,
+  the API) carry `X-Robots-Tag: noindex, nofollow, noarchive` besides `robots.txt`.
+
 ## Logging and alerts
 
-- The audit trail of every envelope is hash chained, so a changed or missing line shows when the chain is checked
-  (`src/server/envelopes.ts`).
+- The audit trail of every envelope is hash chained, so a line changed or removed in the middle shows when the chain
+  is checked (`src/server/envelopes.ts`). The chain has no key: whoever can write the database can remove the last
+  lines or recompute the whole chain, and the check then passes. What shows such a rewrite is the chain head on the
+  certificate each person was emailed and, with `TSA_URL` set, the time stamp over the head at completion, which
+  `/verify` now shows beside the chain, and says when it is missing.
 - The security record of every account cannot be changed through the application: triggers in the database refuse
   an update and an early delete, and each line is chained with a keyed hash (`src/server/seclog.ts`,
   `src/server/db.ts`). Admins read it under Settings, Security, and can pull it through the API or a webhook
@@ -161,7 +198,8 @@ operator's job. See `docs/runbooks.md`.
 With `FILE_ENCRYPTION_KEY` set, stored files and the text read from PDFs are encrypted by the application
 (`src/server/filecrypt.ts`, `src/server/searchtext.ts`). Without it, nothing is. Either way:
 
-- the database is not encrypted by the application;
+- the database is encrypted only in part, column by column (the table above): names, email addresses, subjects, audit trails and the security record stay readable, because search and the chained records need them;
+- a production server whose database was written with the key refuses to write those columns readable when the key goes missing (`refuseWithoutKey` in `src/server/colcrypt.ts`), as the file store refuses to store files;
 - the key is in the server's settings, so this protects a stolen disk or a leaked backup taken without those
   settings, not a break-in to the running server;
 - a stored file is still named by the SHA-256 of its readable contents, so someone with the disk sees which files
@@ -177,7 +215,7 @@ accounts share one database and one process. A body that must not share a databa
 ## What is not done
 
 - No audit, no certificate of any kind, no penetration test, no outside code review.
-- No encryption of the database by the application, no hardware security module, no keys held by the customer.
+- No encryption of the whole database by the application (only the columns listed above), no hardware security module, no keys held by the customer.
 - No malware scan of uploads.
 - No SAML single logout, no SAML sign-ins started from the identity provider's portal, no directory groups (SCIM Users only). No real identity provider or directory has been tried end to end yet, only stand-ins in the tests.
 - No high availability, no second site.

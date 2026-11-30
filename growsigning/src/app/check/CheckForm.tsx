@@ -232,9 +232,9 @@ export function CheckForm() {
           </dl>
           {answer.paused && <div className="notice warn" style={{ marginBottom: 14 }}><b>Take care with this one.</b> The email did come from GrowSigning, but sending from this account is paused until a person at GrowSigning has reviewed it. Check with the sender another way before you sign.</div>}
           <div className="pub-actions-row">
-            <a href={answer.url} className="btn primary lg">Open the document</a>
             <button type="button" className="btn" onClick={again}>Check another code</button>
           </div>
+          <p style={{ marginTop: 12 }}>To open the document, use the button in that same email. This page never hands out the link itself.</p>
           <p className="muted small" style={{ marginTop: 16 }}>The email address is the part we confirmed: the sender proved it is theirs before sending. The names are what the sender typed.</p>
           <ReportEmail key={answer.code} code={answer.code} startOpen={wantReport} sender={answer.sender?.name} />
         </div>

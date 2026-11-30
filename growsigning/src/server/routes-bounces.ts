@@ -503,7 +503,7 @@ route('POST', '/sign/:token/mail-again', async (c) => {
   memberWantsMail(r);
   // The report the mail provider made for them is their own click, which they have now taken back: it no longer
   // counts towards pausing the sender. A report an operator has looked at already stays as they left it.
-  run("UPDATE abuse_reports SET status='withdrawn' WHERE account_id=? AND lower(reporter)=lower(?) AND status='open' AND detail LIKE 'Marked as spam in their mail program%'", e.account_id, r.email);
+  run("UPDATE abuse_reports SET status='withdrawn' WHERE account_id=? AND lower(reporter)=lower(?) AND status='open' AND col_find(detail) LIKE 'Marked as spam in their mail program%'", e.account_id, r.email);
   for (const x of back.length ? back : [{ id: r.id, envelope_id: e.id }]) {
     audit(x.envelope_id, actor, 'Emails started again', `${r.name} <${r.email}> had ${r.complained_at ? 'marked an email from this account as spam' : 'reported this document'}, and now asked to be emailed again, with a code sent to that address.`);
     fireWebhooks(e.account_id, 'envelope.updated', x.envelope_id, { recipient_id: x.id, change: 'email_wanted_again' });
@@ -538,7 +538,7 @@ route('POST', '/me/email', async (c) => {
   refusePlus(email);
   if (hasPassword(c.user)) {
     rateLimit(`email-change-pw:${c.user.id}`, 10, 900_000);
-    if (!checkPassword(str(b.password, 200), c.user.password_hash)) throw bad('To move your login to another address, type your current password as well. That password is not right, so nothing was changed.', 403, { code: 'password_needed' });
+    if (!await checkPassword(str(b.password, 200), c.user.password_hash)) throw bad('To move your login to another address, type your current password as well. That password is not right, so nothing was changed.', 403, { code: 'password_needed' });
   }
   // With two-step login on, the address (where a reset by email would go) is changed only with a current code too.
   await needCode(c, b.code, 'move your login to another address');

@@ -17,7 +17,7 @@ function scanned(): ColumnScan | null {
 }
 
 route('GET', '/operator/encryption', (c) => {
-  if (!isOperator(c.user)) throw bad('Not found', 404);
+  if (!isOperator(c.user, c.auth)) throw bad('Not found', 404);
   const on = fileEncryptionOn();
   const s = scanned();
   return { on, warning: databaseWarning(s ?? undefined), waiting: s ? s.plain + s.old_key : null };

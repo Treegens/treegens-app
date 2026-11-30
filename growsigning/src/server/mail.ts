@@ -1,5 +1,5 @@
-import { run, get, all, saveBlob, readBlob } from './db.ts';
-import { esc, now, baseUrl, fmtCode, sha256, token, HttpError } from './util.ts';
+import { run, get, all, saveBlob, readBlob, linkKey } from './db.ts';
+import { esc, now, baseUrl, fmtCode, sha256, token, HttpError, INVITE_DAYS } from './util.ts';
 import { PRICING } from '../lib/impact.ts';
 import { cannotOpenLine } from '../lib/policy.ts';
 // Copies for the account's archive addresses (archivemail.ts) and the rule that an email is not handed over unencrypted.
@@ -68,7 +68,7 @@ export function transportOptions(smtpUrl = process.env.SMTP_URL || ''): { url: s
   // email (a payment step, say) for nodemailer's own limits of up to ten minutes. These limits apply unless the
   // address names its own (?connectionTimeout=...&greetingTimeout=...&socketTimeout=..., in milliseconds).
   let url = smtpUrl;
-  const tls = smtpRequireTls();
+  const tls = smtpRequireTls({ ...process.env, SMTP_URL: smtpUrl });
   try {
     const u = new URL(url);
     for (const [k, v] of [['connectionTimeout', '10000'], ['greetingTimeout', '10000'], ['socketTimeout', '20000']]) if (!u.searchParams.has(k)) u.searchParams.set(k, v);
@@ -248,7 +248,8 @@ async function deliver(id: number | bigint, again = false): Promise<MailStatus> 
     const wait = MAIL_RETRY_MINUTES[tries - 1];
     // A mail server that would not encrypt the connection, with SMTP_REQUIRE_TLS on, is said in our words (mailtls.ts).
     run("UPDATE emails SET status='failed', error=?, tries=?, tried_at=?, next_try_at=? WHERE id=?", (tlsRefusal(e) || String(e?.message || e)).slice(0, 500), tries, now(), wait ? new Date(Date.now() + wait * 60_000).toISOString() : null, id);
-    console.error('[mail] failed', row.to_email, e?.message);
+    // The email's number, never its address: the server log is kept by the host, outside deletion and export.
+    console.error('[mail] failed', `email ${id}`, e?.message);
     if (!wait) await tell(id, 'gave_up');
     else if (tries === 1) await tell(id, 'delayed');
     return 'failed';
@@ -327,8 +328,8 @@ function tooLate(row: any): { why: string; quiet: boolean } | null {
   const signing = /\/sign\/([\w-]+)/.exec(row.link || '')?.[1];
   // The second half finds the link of a member of a group (src/server/groups.ts), which opens the document for as
   // long as nobody else in the group has taken it on and the member is still in the group.
-  if (signing && !['sent', 'completed'].includes(get(`SELECT e.status FROM recipients r JOIN envelopes e ON e.id=r.envelope_id WHERE r.token=?
-      UNION ALL SELECT e.status FROM recipient_members m JOIN recipients r ON r.id=m.recipient_id JOIN envelopes e ON e.id=r.envelope_id WHERE m.token=? AND m.removed_at IS NULL AND r.claimed_by IS NULL`, signing, signing)?.status))
+  if (signing && !['sent', 'completed'].includes(get(`SELECT e.status FROM recipients r JOIN envelopes e ON e.id=r.envelope_id WHERE r.token_key=?
+      UNION ALL SELECT e.status FROM recipient_members m JOIN recipients r ON r.id=m.recipient_id JOIN envelopes e ON e.id=r.envelope_id WHERE m.token_key=? AND m.removed_at IS NULL AND r.claimed_by IS NULL`, linkKey(signing), linkKey(signing))?.status))
     return { why: 'Not sent again: its link no longer opens the document.', quiet: true };
   // A request or a reminder is not delivered to someone who has finished in the meantime (the sender passed the link
   // on by hand, say): it would ask them to sign what they already signed.
@@ -347,7 +348,7 @@ function tooLate(row: any): { why: string; quiet: boolean } | null {
   // A team invitation is only worth sending while it can still be accepted. One that was withdrawn, replaced by a
   // newer one or used already would lead to a refusal.
   const invite = /[?&]invite=([\w-]+)/.exec(row.link || '')?.[1];
-  if (invite && !get('SELECT 1 x FROM invites WHERE token=? AND accepted_at IS NULL', invite))
+  if (invite && !get('SELECT 1 x FROM invites WHERE token_key=? AND accepted_at IS NULL AND created_at > ?', linkKey(invite), new Date(Date.now() - INVITE_DAYS * 864e5).toISOString()))
     return { why: 'Not sent again: the invitation in it had been withdrawn, replaced or used by then.', quiet: true };
   if (Date.now() - Date.parse(row.at) > MAIL_MAX_AGE_MS) return { why: 'Not sent again: it would have arrived more than two days late.', quiet: false };
   return null;

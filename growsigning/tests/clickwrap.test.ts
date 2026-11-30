@@ -932,8 +932,8 @@ test('the certificate says what the browser reported: a view handed to one brows
   assert.equal(api.acceptance.intact, true, 'a row with no such line fits the seal as before');
   // Framing: only ?embed=1 may be framed; the page decides "frame" by whether it really is in one.
   const config = read('next.config.mjs');
-  assert.match(config, /has: \[\{ type: 'query', key: 'embed', value: '1' \}\],\s*headers: \[\{ key: 'Content-Security-Policy', value: 'frame-ancestors \*' \}\]/);
-  assert.match(config, /missing: \[\{ type: 'query', key: 'embed', value: '1' \}\],\s*headers: \[\{ key: 'Content-Security-Policy', value: "frame-ancestors 'self'" \}\]/);
+  assert.match(config, /has: \[\{ type: 'query', key: 'embed', value: '1' \}\],\s*headers: \[\{ key: 'Content-Security-Policy', value: `frame-ancestors \*; \$\{BASE_POLICY\}` \}\]/);
+  assert.match(config, /missing: \[\{ type: 'query', key: 'embed', value: '1' \}\],\s*headers: \[\{ key: 'Content-Security-Policy', value: `frame-ancestors 'self'; \$\{BASE_POLICY\}` \}\]/);
   const agree = read('src/app/agree/[slug]/page.tsx');
   assert.match(agree, /window\.self !== window\.top/);
   assert.match(agree, /e\.isIntersecting && e\.intersectionRatio > 0\.99 && !!\(e as any\)\.isVisible/, 'a reading that is not wholly in view counts as covered');

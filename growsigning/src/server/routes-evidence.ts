@@ -1,5 +1,5 @@
 import { route } from './router.ts';
-import { get, all, run, tx } from './db.ts';
+import { get, all, run, tx, linkKey } from './db.ts';
 import { seal } from './colcrypt.ts';
 import { bad, str, rateLimit, parseCode, sha256, now, HttpError } from './util.ts';
 import { isOperator } from './routes-trust.ts';
@@ -70,7 +70,7 @@ route('GET', '/envelopes/:id/disputes', (c) => {
 route('POST', '/sign/:token/dispute', async (c) => {
   // A link that was replaced since (the address was changed, the document was passed on through it): the person it
   // was sent to can still say it was not them, like with the security code of that email (disputeReplaced).
-  const old = get('SELECT * FROM retired_tokens WHERE token=?', c.params.token);
+  const old = get('SELECT * FROM retired_tokens WHERE token_key=?', linkKey(c.params.token));
   if (!old) find(c, false);
   rateLimit(`dispute:${c.ip}`, 10, 3600_000);
   const b = await c.body();
@@ -84,7 +84,7 @@ route('POST', '/sign/:token/dispute', async (c) => {
 // says so next to the mark, which stays. The dispute's open alerts in the queue are closed with the same note, the
 // way closing one of them from the queue closes the dispute. Only for the people in OPERATOR_EMAILS.
 route('POST', '/operator/disputes/:id', async (c) => {
-  if (!isOperator(c.user)) throw new HttpError(404, 'Not found');
+  if (!isOperator(c.user, c.auth)) throw new HttpError(404, 'Not found');
   const b = await c.body();
   const how = b.how === 'in_error' ? 'in_error' : b.how === 'handled' ? 'handled' : null;
   if (!how) throw bad('Say how the dispute was closed: "handled" after looking into it, or "in_error" when it was filed in error. Nothing was changed.');

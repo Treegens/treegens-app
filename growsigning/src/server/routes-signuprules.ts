@@ -74,7 +74,7 @@ route('POST', '/me/phone/verify', async (c) => {
 
 const operator = async (c: Ctx) => {
   const { isOperator } = await import('./routes-trust.ts');
-  if (!isOperator(c.user)) throw new HttpError(404, 'Not found');
+  if (!isOperator(c.user, c.auth)) throw new HttpError(404, 'Not found');
 };
 
 // The people of one account with their numbers, for whoever answers a help request or looks at a report.
