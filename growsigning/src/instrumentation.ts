@@ -56,6 +56,20 @@ export async function register() {
   const { dataPlaceWarning } = await import('./lib/dataplace');
   const where = dataPlaceWarning();
   if (where) console.error(where);
+  // And when off-site backups were half set up (src/lib/offsite.ts): nothing is sent, and the operator hears which
+  // setting is wrong (by its name, never its value).
+  // And when the legal pages are published with something they need missing: the address, the representatives in
+  // the EU and the UK, or the companies that run the AI model (src/lib/legal.ts legalGaps).
+  const { legalWarning } = await import('./lib/legal');
+  const legal = legalWarning();
+  if (legal) console.error(legal);
+  const { offsiteWarning } = await import('./lib/offsite');
+  const offsite = offsiteWarning();
+  if (offsite) console.error(offsite);
+  // A backup run cut short by a crash leaves links to stored files in its work folder: cleared now, whatever the
+  // settings, unless a run elsewhere holds the lock (src/server/offsite.ts offsiteStartup).
+  const { offsiteStartup } = await import('./server/offsite');
+  offsiteStartup();
   // And when text messages were half set up: they stay switched off, and the operator hears which setting is missing.
   const { smsWarning } = await import('./lib/checks');
   const sms = smsWarning();

@@ -31,7 +31,7 @@ export const SUMMARY_MAX = 2_500;
 export const DRAFT_SUBJECT_MAX = 120;
 export const DRAFT_MESSAGE_MAX = 900;
 
-import { chatModelOn } from './chatprovider.ts';
+import { chatModelOn, aiRunnersNamed } from './chatprovider.ts';
 
 // ---- Words ---------------------------------------------------------------------------------------------------------
 export const READ_SWITCH = 'Let the AI read document text';
@@ -68,8 +68,14 @@ export const assistLimit = (env: Record<string, string | undefined> = process.en
 /** One sentence for the list of outside services: when the help chat's model reads document text. */
 export const READ_OUTSIDE = 'It reads document text only for accounts whose admin switched on "Let the AI read document text": the text of pages for suggested fields, of a document whose sender offers signers a summary, and of completed documents on accounts that also switched on Key dates.';
 
-/** Can any account on this server let the AI read document text? A model, and a daily number above 0. */
-export const readPossible = (env: Record<string, string | undefined> = process.env): boolean => chatModelOn(env) && assistLimit(env) > 0;
+/**
+ * May AI help when sending and signing be used at all on this server: a daily number above 0, and the companies that
+ * run the model named (chatprovider.ts aiRunnersNamed), because Draft a message already sends the sender's name and
+ * the document names, and the switch below sends document text.
+ */
+export const assistAllowed = (env: Record<string, string | undefined> = process.env): boolean => assistLimit(env) > 0 && aiRunnersNamed(env);
+/** Can any account on this server let the AI read document text? A model, and AI help allowed (above). */
+export const readPossible = (env: Record<string, string | undefined> = process.env): boolean => chatModelOn(env) && assistAllowed(env);
 
 /** What /security and /security/processing say about document text and the AI. True of src/server/aiassist.ts. */
 export const READ_SENT = 'Only for accounts whose admin switched on "Let the AI read document text": the text of the pages where Place fields for me found nothing, with where each word sits on the page (never a picture of the page), for a document whose sender switched on the plain summary, the text of that document, and, where an admin also switched on Key dates, the text of completed documents, to find their dates and amounts. Draft a message, also with the switch off, sends the document names, the sender\'s name and account name, and what each person on it is asked to do (sign, approve, get a copy); their names and the document text only when the switch is on.';

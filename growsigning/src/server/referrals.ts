@@ -128,12 +128,15 @@ function promisedCode(c: Ctx): string {
 
 // ---- Browsers and internet addresses, as fingerprints ----------------------------------------------------------------
 
-/** The fingerprint of this browser: a random cookie it keeps for a year. Made here when it has none. */
+/**
+ * The fingerprint of this browser: a random cookie it keeps for DEVICE_KEEP_DAYS, as long as we keep its fingerprint.
+ * Made here when it has none. Only for people who take part in the offer (noteDevice, takesPart), never for everyone.
+ */
 function deviceOf(c: Ctx): string {
   let d = readCookie(c.req, DEVICE_COOKIE) || '';
   if (!/^[A-Za-z0-9_-]{16,64}$/.test(d)) {
     d = token(18);
-    c.cookies.push(cookie(DEVICE_COOKIE, d, 365 * 86400, c.secure));
+    c.cookies.push(cookie(DEVICE_COOKIE, d, DEVICE_KEEP_DAYS * 86400, c.secure));
   }
   return mark('device', d);
 }
@@ -146,9 +149,16 @@ export function noteDevice(c: Ctx, accountId: string) {
   // "the same internet address within a day".
   run('INSERT INTO referral_devices (account_id, device, ip, at, first_at) VALUES (?,?,?,?,?) ON CONFLICT(account_id, device, ip) DO UPDATE SET at=excluded.at, first_at=COALESCE(first_at, at)', accountId, deviceOf(c), ipMark(c.ip), t, t);
 }
-// Every use of an account by a person signed in notes the browser and the address, once a day for each (the
-// router calls this). Before, only sign-up and the invite card did, so an account older than 90 days, or one that
-// took its link from an email, had nothing on record to compare a "friend" with.
+/**
+ * Whether an account takes part in Invite a friend: it has an invite link (made when its card or an email showed it),
+ * or it signed up through someone's link. Only these accounts are noted. Everyone else gets no cookie and leaves no
+ * line, because the cookie is needed for the offer alone (ePrivacy Article 5(3), PECR regulation 6).
+ */
+export const takesPart = (accountId: string): boolean =>
+  !!get('SELECT 1 x FROM referral_codes WHERE account_id=?', accountId) || !!get('SELECT 1 x FROM referrals WHERE friend_account_id=? LIMIT 1', accountId);
+// Every use of an account that takes part, by a person signed in, notes the browser and the address, once a day for
+// each (the router calls this). Before, only sign-up and the invite card did, so an account older than 90 days, or one
+// that took its link from an email, had nothing on record to compare a "friend" with.
 const seenToday = new Map<string, string>();
 onSessionUse('referrals', (c: Ctx) => {
   if (!c.account?.id || !referralsOn()) return;
@@ -157,7 +167,7 @@ onSessionUse('referrals', (c: Ctx) => {
   if (seenToday.get(key) === day && readCookie(c.req, DEVICE_COOKIE)) return;
   if (seenToday.size > 20000) seenToday.clear();
   seenToday.set(key, day);
-  noteDevice(c, c.account.id);
+  if (takesPart(c.account.id)) noteDevice(c, c.account.id);
 });
 
 // ---- A sign-up through a link ------------------------------------------------------------------------------------------
@@ -194,13 +204,14 @@ function whyNot(inviter: any, friend: { userId: string; accountId: string; email
  */
 export function noteSignup(c: Ctx, user: { id: string; email: string }, accountId: string, o: { ref?: unknown; welcomedBefore?: boolean } = {}): 'none' | 'pending' | 'refused' {
   if (!referralsOn()) return 'none';
-  noteDevice(c, accountId);
   const promised = promisedCode(c);
   const code = isReferralCode(o.ref) ? o.ref : promised;
   // The code is used up by this sign-up, whatever comes of it.
   if (readCookie(c.req, REF_COOKIE)) c.cookies.push(cookie(REF_COOKIE, '', 0, c.secure));
   const inviter = accountOfCode(code);
   if (!inviter) return 'none';
+  // Only a sign-up through somebody's link takes part, so only it gets the cookie and a line.
+  noteDevice(c, accountId);
   const at = now();
   const r = referralSettings();
   const counts = rewardedCounts(inviter.id);

@@ -5,6 +5,7 @@ import { api, useLoad, fmtDate, oops, toast } from '@/components/ui';
 import { Tickets } from './tickets';
 import { LeakCheckLine } from './leakcheck';
 import { EncryptionLine } from './encryption';
+import { BackupsCard } from './backups';
 import { TreeCommitments } from './commitments';
 import { AcrobatCheckCard } from './acrobat';
 import { ReferralRecord } from './referrals';
@@ -132,6 +133,8 @@ export default function Operator() {
 
       <LeakCheckLine />
       <EncryptionLine />
+      {/* Off-site backups and the owner's backup key: drawn only when a BACKUP_S3_ setting is set. */}
+      <BackupsCard />
 
       {/* A server under a government agreement has no plan and its billing routes answer 404: no money tools there. */}
       {!me?.agreement && <BillingTools />}

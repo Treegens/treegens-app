@@ -268,6 +268,12 @@ test('a sign-up without a link, and one with a code nobody has, write nothing do
   const b = await person('Typo', { ref: 'zzzzzzzz' });
   assert.equal(row(a), null);
   assert.equal(row(b), null);
+  // Nor do they take part: no device cookie and no line about their browser, however they use the account.
+  for (const p of [a, b]) {
+    await p.c.get('/me');
+    assert.equal(p.c.cookies.gs_dev, undefined, 'no device cookie for someone who does not take part in the offer');
+    assert.equal(devices(p).length, 0);
+  }
 });
 
 // ---- Never for inviting yourself ----------------------------------------------------------------------------------------
@@ -634,8 +640,15 @@ test('where the server sends text messages, a number that was only typed is not 
   }
 });
 
-test('using an account signed in notes its browser and address, once a day', async () => {
+test('using an account signed in notes its browser and address, once a day, once it takes part in the offer', async () => {
   const una = await person('Una');
+  travel(1);
+  await una.c.get('/me');
+  assert.equal(devices(una).length, 0, 'an account with no invite link of its own is not noted');
+  assert.equal(una.c.cookies.gs_dev, undefined);
+  // Una looks at her invite card: from then on the account takes part.
+  await invite(una);
+  assert.match(String(una.c.cookies.gs_dev || ''), /^[A-Za-z0-9_-]{16,64}$/);
   db.run('DELETE FROM referral_devices WHERE account_id=?', una.id);
   travel(1);
   // Not the invite card: any page of the app.

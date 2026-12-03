@@ -3,7 +3,8 @@
 import { route, json } from './router.ts';
 import { health } from './selfhost.ts';
 
-route('GET', '/health', () => {
-  const h = health();
+// ?backup=1: a late off-site backup counts as a failure too (for an uptime monitor, not for the platform's restarts).
+route('GET', '/health', (c) => {
+  const h = health({ backup: c.q.get('backup') === '1' });
   return json(h, h.ok ? 200 : 503);
 }, 'public');

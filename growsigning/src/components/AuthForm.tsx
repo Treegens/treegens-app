@@ -11,7 +11,7 @@ import { useSso, SsoChoice } from './SsoSignIn';
 import { usePublicT } from './publicLang';
 import { PRICING } from '@/lib/impact';
 // The rules for a new login (src/lib/signup.ts): no + in the address, and a phone number.
-import { plusInEmail, withoutPlus } from '@/lib/signup';
+import { plusInEmail, withoutPlus, MIN_AGE } from '@/lib/signup';
 import { PhoneField, usePhone, phoneBody, phoneProblem } from './PhoneField';
 
 type Mode = 'login' | 'signup' | 'forgot' | 'reset';
@@ -19,7 +19,9 @@ type Provider = { id: string; name: string };
 // "Google or Microsoft": the names of the providers, in the page's language.
 const listIn = (T: ReturnType<typeof usePublicT>, names: string[]) => names.reduce((a, b) => (a ? T('auth.or_list', { a, b }) : b), '');
 
-export function AuthForm({ mode }: { mode: Mode }) {
+// `legal`: the operator publishes terms, a data processing agreement and a privacy notice (LEGAL_PAGES=on, read by the
+// page on the server, src/lib/legal.ts). Sign-up then says that making a login agrees to them, with one link to /legal.
+export function AuthForm({ mode, legal = false }: { mode: Mode; legal?: boolean }) {
   const T = usePublicT();
   const list = (names: string[]) => listIn(T, names);
   const [f, setF] = useState({ name: '', email: '', password: '', code: '' });
@@ -164,6 +166,9 @@ export function AuthForm({ mode }: { mode: Mode }) {
             {mode === 'signup' && !q?.get('invite') && !sso.active && !!q?.get('code') && <label className="f"><span>{T('auth.plan_code')} <span className="hint">{T('auth.plan_code_hint')}</span></span><input value={f.code} onChange={(e) => setF({ ...f, code: e.target.value })} autoComplete="off" /></label>}
             {error && <div className="notice err" style={{ marginBottom: 12 }} role="alert">{error}</div>}
             {!sso.active && <button className="btn primary" style={{ width: '100%' }} disabled={busy}>{T(`auth.button.${mode}`)}</button>}
+            {/* At the point of collection: the age rule and the privacy notice (src/app/privacy/page.tsx), and where the
+                operator publishes them, agreeing to the terms and the data processing agreement. One link either way. */}
+            {mode === 'signup' && <p className="muted small" style={{ margin: '10px 0 0' }}>{legal ? <>{T('auth.agree', { age: String(MIN_AGE) })} <Link href="/legal">{T('auth.legal')}</Link></> : <>{T('auth.adult', { age: String(MIN_AGE) })} <Link href="/privacy">{T('auth.privacy')}</Link></>}</p>}
             {(mode === 'login' || mode === 'signup') && providers.length > 0 && signedInAs && !q?.get('invite') && (
               <div className="auth-alt" role="group" aria-label={T('auth.signed_in_group')}>
                 <p className="auth-or" aria-hidden="true"><span>{T('auth.or')}</span></p>
@@ -180,7 +185,7 @@ export function AuthForm({ mode }: { mode: Mode }) {
                 <p className="muted small" style={{ margin: '10px 0 0' }}>
                   {mode === 'signup'
                     ? `${T('auth.provider_signup', { providers: list(providers.map((p) => p.name)) })}${q?.get('invite') ? ` ${T('auth.provider_signup_invite')}` : ''}`
-                    : T('auth.provider_login', { providers: list(providers.map((p) => p.name)) })}
+                    : `${T('auth.provider_login', { providers: list(providers.map((p) => p.name)) })}${legal ? ` ${T('auth.provider_login_agree')}` : ''}`}
                 </p>
               </div>
             )}

@@ -12,7 +12,9 @@ For the people who run a server. Written on 21 November 2026 from the code as it
 - An installation is not certified by following these steps, and no scheme is claimed to be met.
 
 Words used below: the **data folder** is `DATA_DIR` (in the container, the volume at `/data`). The **two keys** are
-`APP_SECRET` and `FILE_ENCRYPTION_KEY`. They are settings, never data, and never in a backup.
+`APP_SECRET` and `FILE_ENCRYPTION_KEY`. They are settings, never data, and never in a backup made by
+`scripts/backup.mjs`. The daily off-site backup is the one exception, and it is sealed to a key only the owner holds:
+see "Off-site backups" below for why that is safe.
 
 ## Where the two keys must be kept
 
@@ -71,6 +73,162 @@ has it), and decide how long copies are kept. Say what you decided in `DATA_BACK
 
 What a restore loses: everything that happened after the backup was made. Emails sent in that time point at
 envelopes the restored server does not know. Tell the people it concerns.
+
+## Off-site backups
+
+Once a day, at `BACKUP_HOUR` (02:00 UTC unless set), the server makes one copy of everything it stores and sends it
+to S3-compatible storage outside the host (on growsigning.com: Backblaze B2, EU Central, in Amsterdam). The code is
+`src/server/offsite.ts`. What happens in a run:
+
+1. Every stored file is linked into a work folder, the database is copied with SQLite's own online backup (as
+   `scripts/backup.mjs` does), and files stored meanwhile are linked too. So the copy is the server at one moment,
+   with every file its database points at.
+2. It is sealed on the server to the owner's **backup key** and sent in parts of 16 MB. Memory stays small: a 300 MB
+   database adds about 60 MB to the server while it runs (measured by `tests/offsite-backup.test.ts`).
+3. Each object is sent with Object Lock in its strictest mode until `BACKUP_RETAIN_DAYS` (30) from now. The storage
+   refuses to change or delete it before then, whoever asks: the server, the owner, the storage company's support. That
+   holds while the storage account is kept: closing it or not paying ends it. If the bucket refuses the lock, or the
+   server's key may not set it, the copy still goes up, and the operator page and `/security` say it is not
+   write-once, and why.
+4. A small sealed manifest goes next to it: the SHA-256 of every part, how many files, the app and schema version, the
+   object's name and the moment it was made. It is signed by the server's own signing key (Ed25519, made once and kept
+   sealed in the database). Its public half is written into the owner's key file, so a restore can tell this
+   server's copies from copies made by someone who only has the bucket's write key and the public backup key.
+5. The run is written to the operator page (Backups). It holds the object's name, its size and how it ended, and
+   never a key or anything about a person. Object names are `backups/<day>/<random>.gsb`.
+
+If a run fails, it is tried once more an hour later. If both fail, or no backup succeeded in 26 hours, every
+operator is emailed (at most once a day). `/api/health` then says `"backup": "failed"` with the reason. It stays 200
+for the host, so a late backup never makes Render restart a working server. Point an uptime monitor at
+`/api/health?backup=1`, which answers 503 in that case.
+
+The server never deletes a backup. The bucket's lifecycle rule (step 1 below) hides each copy a day after its lock
+ends and removes it a day after that. Without that rule, Backblaze keeps every copy for ever: the server never hides or
+replaces a file, and a rule like "keep only the last version" removes only versions that were replaced or hidden.
+
+**The format.** An object is a 99-byte header (`GSBK`, version 1, kind, the owner key id, a new P-256 public key for
+this object, a salt, the chunk size) and then chunks of 1 MB: a flag (last or not), the length, the AES-256-GCM
+ciphertext and its tag. The key is HKDF-SHA-256 of the ECDH secret between that new key and the owner's key. Each
+chunk's nonce is its index; its associated data is the SHA-256 of the header, the index, the flag and the length, so a
+chunk cannot be changed, moved, swapped with another object's or dropped, and an object cut short has no last chunk.
+The comment at the top of `src/server/offsitecrypt.ts` is the full description.
+
+**Why the copy holds `APP_SECRET` and `FILE_ENCRYPTION_KEY`.** `scripts/backup.mjs` leaves the keys out because a
+backup that holds the key to its own lock protects nothing. The off-site copy is locked with the owner's backup key,
+and that key is made in the owner's browser and never reaches the server or the storage company. The server keys
+inside are behind that lock, like the documents, so whoever could open them could already read every document. And
+without them a restore after losing the server fails exactly when it is needed, because the server's settings are
+lost with it. With them, the key file and the bucket are all a restore needs.
+
+### Setting it up (once)
+
+For the owner, with whoever helps them:
+
+1. At Backblaze, make a bucket in the EU Central region with **Object Lock switched on** (switch it on when you make
+   the bucket). Under Object Lock, set the **default retention** to 30 days (the same as `BACKUP_RETAIN_DAYS`), in the
+   mode nobody can shorten, not the governance mode. Then every file is locked even if a lock header were lost on the
+   way. Add a **lifecycle
+   rule** for the prefix `backups/`, with the `b2` command line tool or the API (the website's ready-made rules do not
+   fit):
+   ```json
+   [{ "fileNamePrefix": "backups/", "daysFromUploadingToHiding": 31, "daysFromHidingToDeleting": 1,
+      "daysFromStartingToCancelingUnfinishedLargeFiles": 1 }]
+   ```
+   31 is `BACKUP_RETAIN_DAYS` + 1. Each copy is hidden a day after its lock ends and removed a day later. A locked
+   copy cannot be removed before its date anyway. If you change `BACKUP_RETAIN_DAYS`, change the rule and the default
+   retention with it.
+2. Make an application key for that bucket only, with the rights **listBuckets**, **listFiles**, **writeFiles** and
+   **writeFileRetentions** (without the last one Backblaze refuses to lock what the key writes, and the operator page
+   says "the key may not lock"). Not deleteFiles, not readFiles, not bypassGovernance. This key goes to the server.
+3. Make a second application key for the same bucket with **listBuckets**, **listFiles**, **readFiles** and
+   **readFileRetentions**. This one is for a restore only: keep it with the backup key file, not on the server.
+4. On Render, under Environment, set `BACKUP_S3_ENDPOINT=https://s3.eu-central-003.backblazeb2.com`,
+   `BACKUP_S3_BUCKET`, `BACKUP_S3_KEY_ID` and `BACKUP_S3_SECRET` (from step 2), `BACKUP_PROVIDER_NAME=Backblaze, Inc.`,
+   `BACKUP_PROVIDER_COUNTRY=United States` and `BACKUP_REGION_NAME=Amsterdam, Netherlands`. Save. The server restarts.
+5. Sign in as an operator (two-step login on) and open the operator page. Under **Backups**, you may first open
+   "Protect the file with a passphrase" and type one (at least 12 characters). Then the file alone opens nothing; keep
+   the passphrase apart from the file, because without both no backup can be read. Press **Make the backup key**. Your
+   browser saves `growsigning-backup-key-<date>.txt`. Move it out of the Downloads folder (it is often copied to a
+   cloud service by itself) and put it in two safe places, for example your password manager and a USB stick in a
+   drawer. Tick the box, type the code from your authenticator app, and press **Use this key**. Every operator gets
+   an email. The file also names the server's signing key (`Server signing key: gsbs1...`); the restore uses it.
+6. **Required:** copy the public key the page shows (`gsbk1.` and 87 characters) into `BACKUP_PUBLIC_KEY` on Render.
+   Until then the page shows a warning, and anyone who gets into an operator login can try to swap the key for one of
+   their own (it waits 48 hours, and every operator is emailed, but do not rely on reading that email in time).
+7. Press **Back up now**. After a few minutes the run says **Done** and **locked**.
+8. Press **Check my key** and pick the key file. It must say that the file is the right one. Do this again every few
+   months, and whenever you move the file.
+
+### Replacing the key
+
+Under Backups, **Replace the key**. Pick the old key file first: a new key is made, and when you press **Use this
+key** (with a code from your authenticator app) the page proves with the old file that it is at hand, and the new key
+is used from then on. Take the time you need to store the new file: the proof is only asked for at that moment. If the
+old file is lost, choose **The old key file is lost**: the new key then **waits 48 hours** before backups use it, every
+operator is emailed, and any operator can press **Stop the new key** on the page meanwhile. Either way, backups made
+before stay readable only with the old file, so keep it as long as those backups are kept (30 days). The operator's
+security record gets a line each time. While `BACKUP_PUBLIC_KEY` is set, the page cannot change the key. To change a
+pinned key, take the setting out on Render (the key last made on the page is used again), replace the key here, then
+set `BACKUP_PUBLIC_KEY` to the new public key the page shows.
+
+## Restoring an off-site backup
+
+For a new server after the old one is lost, or to check that the backups work. You need the backup key file, the
+restore key from step 3 above, and a computer with Node.js 22 or newer and a copy of this repository.
+
+**For the owner, in plain words.** The backup is a locked box at Backblaze. The key file opens it. Whoever helps you
+runs one command with the key file; it opens the box on their computer, checks every part of it, and lays out the
+server's data and its settings. Nothing in it can be read without your key file, and nobody at GrowSigning or
+Backblaze can open it for you. If the server may have been broken into, tell whoever helps you when that could have
+started: they restore a copy made before then.
+
+**What the checks prove, and what they do not.** A copy changed on the way or at the storage company is refused. A
+copy made by someone who only has the bucket's write key and the public backup key is refused, because its manifest
+is not signed by the server named in the key file. A copy put back under another name, a name written twice, and a
+copy put in the bucket long after the moment it says it was made are refused. But someone who has taken over the
+server itself holds its signing key, and can add copies that pass every check. They cannot change or remove the copies
+made before (they are locked), so after a break-in, restore one made before it.
+
+**For whoever helps them:**
+
+1. In the repository folder, set the bucket and the **restore** key (readFiles and listFiles):
+   ```bash
+   export BACKUP_S3_ENDPOINT=https://s3.eu-central-003.backblazeb2.com BACKUP_S3_BUCKET=... BACKUP_S3_KEY_ID=... BACKUP_S3_SECRET=...
+   node scripts/restore-offsite.mjs --list --key /path/to/growsigning-backup-key-2026-11-30.txt
+   ```
+   It lists every backup, newest first by the time the storage took it, with when it was made, the number of files,
+   whether it is locked and whether it is signed by this server. A line that says **DO NOT USE** or **WRITTEN 2
+   TIMES** was not made by this server as it is: leave it, and tell the owner.
+2. Check one without writing anything (do this every few months as a drill):
+   ```bash
+   node scripts/restore-offsite.mjs --key /path/to/key.txt --check latest
+   ```
+   It must end with "The backup is whole and opens with this key".
+3. Restore it into a new, empty folder:
+   ```bash
+   node scripts/restore-offsite.mjs --key /path/to/key.txt latest /path/to/new-data
+   ```
+   Instead of `latest`, give a name from the list, or `latest --before 2026-11-20` for the newest copy put in the
+   bucket before that day. Or give the path of a `.gsb` file downloaded by hand from the Backblaze website, with its
+   `.manifest.gsb` as `--manifest <file>` (then no bucket settings are needed at all). It reads the manifest first
+   and says when the copy was made, whether it is signed by the server named in the key file, and how it is locked.
+   Then it downloads the backup as a stream and checks every part before it is used: a changed byte, a part taken
+   away or swapped, a file cut short, or the wrong key file is refused, and then nothing is restored. The files go
+   into `/path/to/new-data`, and the server's keys into `/path/to/new-data.settings.txt`, next to the folder and not
+   in it. If the key file is protected with a passphrase, it asks for it (or set `BACKUP_KEY_PASSPHRASE`). If the
+   server was set up again since the key file was made, give its signing key from the operator page with
+   `--signer gsbs1...`. Only when you are sure where a copy comes from, `--trust-unsigned` goes on without a manifest
+   or signature.
+4. Read what it says. Exit code 0 and "Everything checks": it recomputed every audit trail and security record chain
+   and opened every stored file with the keys from the backup. Exit code 3: restored, and something must be put right
+   first (it says what). Exit code 1: nothing was restored.
+5. Put the data folder on the new server's disk (on Render: a new disk, then copy it there with the shell), and copy
+   the three values from the settings file into its Environment: `APP_SECRET`, `FILE_ENCRYPTION_KEY` and
+   `FILE_ENCRYPTION_KEYS_OLD`. Then delete the settings file: anyone with it can read every document.
+6. Start the server, open `/api/health` (it must answer 200), sign in, open a completed document and download it.
+
+What a restore loses: everything after the backup was made, at most a day. Emails sent in that time point at envelopes
+the restored server does not know. Tell the people it concerns.
 
 ## Rotating FILE_ENCRYPTION_KEY
 
@@ -168,11 +326,33 @@ Someone got at the server, its disk, its settings or a backup, or you think so.
    their passwords, or delete the rows of the `sessions` table with the server stopped.
 6. **Tell the people it concerns.** Who that is, how fast and in which words depends on the law where you and they
    are; many laws set a deadline counted in hours. The software sets none and sends no such notice. This is the
-   moment for your lawyer and your data protection officer, not for a script.
+   moment for your lawyer and your data protection officer, not for a script. On growsigning.com the data
+   processing agreement promises customers notice without undue delay, and where we can within 72 hours of becoming
+   aware: email the owners and admins of the accounts it reaches, even if the first notice is short, and add what you
+   learn. The regulator's own 72 hours (GDPR Article 33) run from the same moment.
 7. **Start again from a known state:** a fresh machine, the image rebuilt from source (below), the data restored
    from the last backup you trust.
 8. **Write it down:** what happened, when, what was reached, what you did. If the weakness is in this software,
    tell its authors through the contact on the project's own page.
+
+## Adding a sub-processor
+
+The data processing agreement (/dpa, section 4) promises customers 30 days' notice before a new company handles the
+data in their documents, and a right to object. Annex III is made from the settings, so switching a provider on adds
+it at once. Keep the promise in this order:
+
+1. **Announce it first.** Set `SUBPROCESSORS_PLANNED` (see `.env.example`) with the day you mean to switch it on, at
+   least 30 days ahead. The timer emails every account owner the new list, and Annex III shows it under Planned.
+2. **Read the objections.** Replies go to `SUPPORT_EMAIL`. If an objection is reasonable and you cannot meet it, the
+   customer may close their account before the change.
+3. **Check its terms.** Its own data processing terms must include the duties of Article 28(3), and, outside the EU
+   and the UK, a transfer safeguard (the Standard Contractual Clauses, or the EU-US Data Privacy Framework).
+4. **Switch it on** after the day. Then remove its entry from `SUBPROCESSORS_PLANNED`.
+
+A provider that appears in Annex III without step 1 is told to the operators by email and in the server log
+(src/server/legalnotice.ts). This covers mail, text messages, off-site backups, the network in front of the host, and
+the AI service once it may read documents. Payments and sign-in with Google or Microsoft handle only our own data and
+are in the privacy notice instead; a change there needs only the notice update, which the timer sends as well.
 
 ## Rebuilding the same image
 

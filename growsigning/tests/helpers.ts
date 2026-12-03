@@ -56,6 +56,7 @@ export async function boot(): Promise<Server> {
   await import('../src/server/routes-disclosure.ts');
   await import('../src/server/routes-secpolicy.ts');
   await import('../src/server/routes-colcrypt.ts');
+  await import('../src/server/routes-offsite.ts');
   await import('../src/server/routes-pages.ts');
   await import('../src/server/routes-reports.ts');
   await import('../src/server/routes-bulklists.ts');

@@ -104,7 +104,7 @@ export function PublicFooter() {
           <h2>Trust</h2>
           <Link href="/security">Security</Link>
           <Link href="/security/certifications">Certifications</Link>
-          <Link href="/security/processing">Data processing</Link>
+          <Link href="/privacy">Privacy</Link>
           <Link href="/security/subprocessors">Sub-processors</Link>
           <Link href="/procurement">Procurement documents</Link>
           <Link href="/accessibility">Accessibility</Link>

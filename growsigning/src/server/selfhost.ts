@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { db, dataDir } from './db.ts';
 import { storeState } from './filestore.ts';
+import { offsiteHealth } from './offsite.ts';
 import { minFreeFor, TIMER_STALE_MINUTES, HEALTH_CACHE_MS, HEALTH_CHECKS, type HealthCheck } from '../lib/selfhost.ts';
 
 const g = globalThis as any;
@@ -27,10 +28,18 @@ export type Health = {
   problems: string[];
   /** Whether a mail server is set up. Not a failure either way: without one, emails are recorded as "Not emailed". */
   mail: 'configured' | 'not configured';
+  /**
+   * Only when off-site backups are set up (BACKUP_S3_*): 'ok', or 'failed' when no backup succeeded in the last 26
+   * hours (the reason in `backup_problem`). It makes the answer 503 only for a monitor that asks with ?backup=1: a
+   * late backup must not make a platform that restarts on a failing health check (Render, Kubernetes, Docker) stop
+   * a server that works.
+   */
+  backup?: 'ok' | 'failed';
+  backup_problem?: string;
 };
 
 // The tests stand in for the disk (free space, a folder that cannot be written to) through these.
-type Probe = { now?: number; freeBytes?: (dir: string) => number; totalBytes?: (dir: string) => number; canWrite?: (dir: string) => boolean; fresh?: boolean };
+type Probe = { backup?: boolean; now?: number; freeBytes?: (dir: string) => number; totalBytes?: (dir: string) => number; canWrite?: (dir: string) => boolean; fresh?: boolean };
 
 function timerOk(now: number): boolean {
   const stale = TIMER_STALE_MINUTES * 60_000;
@@ -62,7 +71,8 @@ const statTotal = (dir: string) => {
 
 export function health(o: Probe = {}): Health {
   const now = o.now ?? Date.now();
-  if (!o.fresh && g.__sgHealth && now - g.__sgHealth.at < HEALTH_CACHE_MS) return g.__sgHealth.value;
+  const cacheKey = o.backup ? '__sgHealthB' : '__sgHealth';
+  if (!o.fresh && g[cacheKey] && now - g[cacheKey].at < HEALTH_CACHE_MS) return g[cacheKey].value;
   const dir = dataDir();
   const checks = {} as Record<HealthCheck, 'ok' | 'failed'>;
   const set = (k: HealthCheck, ok: () => boolean) => {
@@ -82,6 +92,20 @@ export function health(o: Probe = {}): Health {
   set('timer', () => timerOk(now));
   const problems = (Object.keys(HEALTH_CHECKS) as HealthCheck[]).filter((k) => checks[k] !== 'ok').map((k) => HEALTH_CHECKS[k]);
   const value: Health = { ok: !problems.length, checks, problems, mail: (process.env.SMTP_URL || '').trim() ? 'configured' : 'not configured' };
-  g.__sgHealth = { at: now, value };
+  let b: ReturnType<typeof offsiteHealth> = null;
+  try {
+    b = offsiteHealth(now);
+  } catch {
+    b = { ok: false, problem: 'The record of off-site backups cannot be read.' };
+  }
+  if (b) {
+    value.backup = b.ok ? 'ok' : 'failed';
+    if (b.problem) value.backup_problem = b.problem;
+    if (o.backup && !b.ok) {
+      value.ok = false;
+      value.problems = [...value.problems, b.problem!];
+    }
+  }
+  g[cacheKey] = { at: now, value };
   return value;
 }

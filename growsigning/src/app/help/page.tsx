@@ -94,7 +94,7 @@ export default function Help() {
               sits here, one tap from the Help link on every signing screen, so the signing screens keep their choices. */}
           <QA id="your-data" q="What is kept about me when I sign, and who sees it?">
             <p>Your name and email address as the sender typed them, the time of each step, the internet address of your connection, the type of browser and the time zone of your device, and what you filled in and signed. The sender and the admins of their account see all of it. It stays for as long as they keep the document. The sender decides about the document, so ask them for a copy or for it to be deleted.</p>
-            <p><Link href="/security/processing#signers">Who holds it, where, for how long, and whom to ask</Link></p>
+            <p><Link href="/security/processing#signers">Who holds it, where, for how long, and whom to ask</Link>. What we decide ourselves, and your rights, are in our <Link href="/privacy#signers">privacy notice</Link>.</p>
           </QA>
 
           <QA id="real" q="Is this email really from GrowSigning?">

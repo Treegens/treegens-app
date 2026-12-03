@@ -28,7 +28,7 @@ import { audit, type Actor } from './envelopes.ts';
 import { toLines, overlap, type TextItem } from '../lib/autoplace.ts';
 import {
   SUGGEST_TYPES, SUGGEST_PAGES_MAX, SUGGEST_CHARS_MAX, SUGGEST_ITEMS_MAX, SUGGEST_KEEP_MAX, GRID, assistLimit,
-  SUMMARY_TEXT_MAX, SUMMARY_MAX, DRAFT_SUBJECT_MAX, DRAFT_MESSAGE_MAX, MODEL_DOWN, DAILY_FULL, DRAFT_REFUSED, NOT_ALLOWED, READ_OFF,
+  SUMMARY_TEXT_MAX, SUMMARY_MAX, DRAFT_SUBJECT_MAX, DRAFT_MESSAGE_MAX, assistAllowed, MODEL_DOWN, DAILY_FULL, DRAFT_REFUSED, NOT_ALLOWED, READ_OFF,
   whereLine, type SuggestType,
 } from '../lib/aiassist.ts';
 
@@ -37,8 +37,8 @@ type Env = Record<string, string | undefined>;
 // ---- Who may ask -------------------------------------------------------------------------------------------------
 /** AI_ASSIST_DAILY_LIMIT: asks per account per day (UTC), all three kinds together. 0 switches this help off. */
 export const assistDailyLimit = (env: Env = process.env): number => assistLimit(env);
-/** A model answers on this server for this account: the model, the account's AI switch and a daily number above 0. */
-export const assistOn = (accountId: string | null | undefined): boolean => !!accountId && chatModelOn() && aiAnswersFor(accountId) && assistDailyLimit() > 0;
+/** A model answers on this server for this account: the model, the account's AI switch, a daily number above 0 and the companies that run the model named (assistAllowed). */
+export const assistOn = (accountId: string | null | undefined): boolean => !!accountId && chatModelOn() && aiAnswersFor(accountId) && assistAllowed();
 /** What the admin chose for "Let the AI read document text". Off until switched on. */
 export const readChosen = (accountId: string | null | undefined): boolean => !!accountId && get('SELECT ai_read_text v FROM accounts WHERE id=?', accountId)?.v === 'on';
 /** May the model read this account's document text right now? */

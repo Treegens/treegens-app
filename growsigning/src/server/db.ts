@@ -1102,6 +1102,10 @@ CREATE INDEX IF NOT EXISTS share_links_target ON share_links(kind, target_id);
 -- internet addresses an account was used from when its invite link was looked at or when it signed up, for the rule
 -- that nobody is rewarded for inviting themselves, noted whenever a person uses the account signed in (first_at: first
 -- seen, at: last seen). Lines not seen for 90 days go (referralsTick).
+-- The legal documents (src/lib/legal.ts, src/server/legalnotice.ts): what the server last saw of them, as key and
+-- value. 'subprocessors': the sub-processors of Annex III of /dpa, one per line, so an addition nobody announced is
+-- noticed; 'planned:<entry>': when a planned sub-processor was first announced to customers.
+CREATE TABLE IF NOT EXISTS legal_state (key TEXT PRIMARY KEY, value TEXT NOT NULL, at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS referral_codes (
   account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE, code TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL,
   mail_off INTEGER NOT NULL DEFAULT 0
@@ -1119,11 +1123,32 @@ CREATE TABLE IF NOT EXISTS referral_devices (
   account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, device TEXT NOT NULL, ip TEXT NOT NULL, at TEXT NOT NULL,
   PRIMARY KEY (account_id, device, ip)
 );
+-- Off-site backups (src/server/offsite.ts). offsite_runs: one line per run: when it started and ended, how it ended
+-- (running, ok, failed, stopped), the object it made (backups/<day>/<random>.gsb, never anything about a person), its
+-- size, how many stored files it holds, whether the storage took the lock (write_once 1, 0, or NULL before it asked)
+-- and until when, the id of the owner's key it was sealed to, and what went wrong in words. Never a key or a secret.
+-- offsite_state: small named values: the public backup key made on the operator page, the lock that keeps two runs
+-- from running at once, when the settings were first seen, the last alert, and the challenge of "Check my key".
+CREATE TABLE IF NOT EXISTS offsite_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT NOT NULL, ended_at TEXT, status TEXT NOT NULL, trigger TEXT NOT NULL,
+  object TEXT, bytes INTEGER, files INTEGER, write_once INTEGER, retain_until TEXT, key_id TEXT, error TEXT
+);
+CREATE TABLE IF NOT EXISTS offsite_state (name TEXT PRIMARY KEY, value TEXT NOT NULL, at TEXT NOT NULL);
 `;
 
 // Columns added after the first release. CREATE TABLE IF NOT EXISTS never alters an existing table, so each
 // one is added here if it is missing. Only ever append to this list.
 const COLUMNS: [table: string, column: string, definition: string][] = [
+  // The terms of service, the data processing agreement and the privacy notice (src/lib/legal.ts legalVersion).
+  // users.legal_accepted: the version a person agreed to at sign-up, and when. accounts.legal_version: the version
+  // that applies to the account; legal_how says how: 'accepted' at sign-up by legal_by (a user id), or 'emailed' to
+  // its owners (src/server/legalnotice.ts), when it applies EXISTING_ACCOUNT_DAYS after legal_at.
+  ['users', 'legal_accepted', 'TEXT'],
+  ['users', 'legal_accepted_at', 'TEXT'],
+  ['accounts', 'legal_version', 'TEXT'],
+  ['accounts', 'legal_at', 'TEXT'],
+  ['accounts', 'legal_how', 'TEXT'],
+  ['accounts', 'legal_by', 'TEXT'],
   // How far the page turns a stamp's picture when it prints it, in degrees (src/lib/stamps.ts stampTurn). 0 for a
   // picture made with its tilt drawn in.
   ['stamps', 'turn', 'REAL NOT NULL DEFAULT 0'],
@@ -1938,6 +1963,8 @@ const COLUMNS: [table: string, column: string, definition: string][] = [
   ['users', 'phone_code', 'TEXT'],
   // Invite a friend: when a browser at an address was first seen with an account (`at` is the last time), referrals.ts.
   ['referral_devices', 'first_at', 'TEXT'],
+  // Why a run's copy is not write-once: 'bucket' (no Object Lock on it) or 'key' (the key may not set the lock).
+  ['offsite_runs', 'lock_why', 'TEXT'],
 ];
 
 // The monthly price each account is on, written down once when the server starts for every account that has none

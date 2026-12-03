@@ -64,6 +64,9 @@ export function mailboxKey(email: unknown): string {
 
 // ---- Phone numbers -----------------------------------------------------------------------------------
 
+/** Accounts are for adults: the age the sign-up form and the privacy notice state. Nothing checks an age. */
+export const MIN_AGE = 18;
+
 /** Why the number is asked for and what it is used for. One short line, on the form and on the pages about privacy. */
 export const PHONE_WHY = 'We ask for your number to keep accounts real and to reach you about your account. It is never shared and never used for marketing calls or texts.';
 /** Said when another account already has the number. */

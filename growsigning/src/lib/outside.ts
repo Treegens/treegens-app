@@ -28,11 +28,12 @@ import { pwnedUrl } from './signinrules.ts';
 import { ssoOffered } from './orgsso.ts';
 import { isPrivateAddress } from './chatboundary.ts';
 import { cscSettings, CSC_SETTINGS } from './seal.ts';
+import { offsiteHost, offsiteSettings, offsiteCopyWords, OFFSITE_REQUIRED } from './offsite.ts';
 
 type Env = Record<string, string | undefined>;
 
 export type OutsideMode = 'all' | 'listed' | 'none';
-export type ServiceId = 'mail' | 'payments' | 'collect' | 'google' | 'microsoft' | 'sms' | 'tsa' | 'seal' | 'chat' | 'converter' | 'pwned' | 'sns' | 'webhooks' | 'ocr' | 'whatsapp' | 'orgsso';
+export type ServiceId = 'mail' | 'payments' | 'collect' | 'google' | 'microsoft' | 'sms' | 'tsa' | 'seal' | 'chat' | 'converter' | 'pwned' | 'sns' | 'webhooks' | 'ocr' | 'whatsapp' | 'orgsso' | 'backup';
 
 export type OutsideService = {
   id: ServiceId;
@@ -56,7 +57,7 @@ export const OUTSIDE_SETTINGS = ['OUTSIDE_CALLS', 'OUTBOUND_ALLOW', 'WEBHOOK_ALL
 /** Services the software does not have, so nothing calls them. Said on /security so a reader does not have to guess. */
 export const NOT_BUILT = [
   'WhatsApp (a sender can share a signing link there themselves; the server sends nothing to WhatsApp)',
-  'storage of files at an outside company: documents and signed files are kept on this server\'s own disk',
+  'storage of files at an outside company: documents and signed files are kept on this server\'s own disk (the daily off-site backup, when it is switched on, is listed above: it is encrypted before it leaves)',
   'analytics, advertising, error reporting or any service that "phones home" to the makers of the software',
 ];
 
@@ -164,6 +165,9 @@ export function outsideServices(env: Env = process.env): OutsideService[] {
   out.push({ id: 'sns', name: 'Amazon SNS confirmation', purpose: 'When news about emails comes from Amazon SNS, SNS asks once that a link of its own is opened to confirm the address. Only that link is fetched.', settings: ['MAIL_EVENTS_TOKEN'], on: sns, hosts: [], hostWords: 'sns.<region>.amazonaws.com, named by the message' });
   const hooks = hostList(env.WEBHOOK_ALLOW_HOSTS);
   const mode = outsideMode(env).mode;
+  // Off-site backups (src/server/offsite.ts, src/server/s3.ts): one encrypted copy a day to S3-compatible storage.
+  const backupHost = offsiteHost(env);
+  out.push({ id: 'backup', name: 'Off-site backups (S3-compatible storage)', purpose: `${offsiteCopyWords(offsiteSettings(env).retainDays)} Nothing is ever deleted through it.`, settings: [...OFFSITE_REQUIRED], on: !!backupHost, hosts: backupHost ? [backupHost] : [] });
   out.push({ id: 'webhooks', name: 'Webhooks', purpose: 'Tells a system of an account\'s own about its envelopes. The address is chosen by the account\'s admins.', settings: ['WEBHOOK_ALLOW_HOSTS'],
     on: mode === 'all' || hooks.length > 0, hosts: mode === 'all' ? [] : hooks, hostWords: mode === 'all' ? 'any public https address an account admin enters' : undefined });
   // Single sign-on for an organisation (src/server/orgsso.ts): only with FILE_ENCRYPTION_KEY. The host is the issuer an

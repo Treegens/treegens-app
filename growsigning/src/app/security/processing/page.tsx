@@ -5,6 +5,7 @@ import { CLOSE_GRACE_DAYS, CLOSING_REMINDER_DAYS, MAIL_COPY_DAYS, DELETED_WITH_A
 import { mailEventsOn, BOUNCE_WARN_DAYS } from '@/lib/policy';
 import { ProcessorTable, Stated } from '../DataPlace';
 import { PrintButton } from './PrintButton';
+import { legalPagesOn, SIGNER_RECORDED } from '@/lib/legal';
 import { CHAT_KEPT_PAGE } from '@/lib/chat';
 import { CHAT_NOT_TRAINED, chatTermsLine, modelLine } from '@/lib/chatboundary';
 import { chatProvider, openRouterLine } from '@/lib/chatprovider';
@@ -41,7 +42,7 @@ export default function ProcessingSummary() {
         </header>
 
         <h2>What this page is, and what it is not</h2>
-        <p>It describes what the software does with personal data. It is not a contract and not legal advice. If you need a signed data processing agreement, for example because the GDPR applies to you, that agreement is between you and whoever runs this server{d.operator ? <> ({d.operator})</> : null}. The software cannot sign one for them, and no standard contract comes with it. {!d.operator && notSaid('who they are')} Reach them through <Link href="/help#contact">the contact form</Link>.</p>
+        <p>It describes what the software does with personal data. It is not a contract and not legal advice. If you need a signed data processing agreement, for example because the GDPR applies to you, that agreement is between you and whoever runs this server{d.operator ? <> ({d.operator})</> : null}. The software cannot sign one for them, and no standard contract comes with it. {!d.operator && notSaid('who they are')} {legalPagesOn() && <>For this service they offer one to every account: the <Link href="/dpa">data processing agreement</Link>. What they decide about themselves is in their <Link href="/privacy">privacy notice</Link>. </>}Reach them through <Link href="/help#contact">the contact form</Link>.</p>
 
         <h2>Who decides, and who handles</h2>
         <ul className="pub-list">
@@ -53,7 +54,7 @@ export default function ProcessingSummary() {
         {/* privacy-06: the signing page links here ("Your data", src/components/sign/parts.tsx). */}
         <h2 id="signers">If you were asked to sign</h2>
         <p>You did not choose this service: the person who sent you the document did. That sender, and the account they sent it from, decide about the document and what is recorded with it. Ask them for a copy of it, or for it to be deleted: they are the one to ask, and they can do both here. This server stores it for them{d.region ? <>, in {d.region}</> : null}{d.operator ? <>, and is run by {d.operator}</> : null}.</p>
-        <p>What is recorded about you: your name and email address as the sender typed them (and a phone number, if the sender asked for a text message code), the time of each step, the internet address of your connection, the type of browser you used, the time zone of your device, and what you filled in and signed. The sender and the admins of their account see all of it, in the document&apos;s history. It stays for as long as they keep the document, or until their account deletes it, as the rules below say. Every email to you goes through the mail provider listed further down.</p>
+        <p>What is recorded about you: {SIGNER_RECORDED} The sender and the admins of their account see all of it, in the document&apos;s history. It stays for as long as they keep the document, or until their account deletes it, as the rules below say. Every email to you goes through the mail provider listed further down.</p>
         <h2>What is processed</h2>
         <ul className="pub-list">
           <li><b>About account holders:</b> name, email address, the phone number given when the account was made (used to keep accounts real and to reach its owner about the account, never shared and never used for marketing), a salted hash of the password (never the password), a job title and company if given, a saved signature and initials if saved, team memberships, notification settings, and the time zone their browser reports, which decides the day written for their signers when a signer&apos;s own device says none.</li>

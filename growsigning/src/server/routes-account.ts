@@ -1,3 +1,4 @@
+import { legalPagesOn, legalVersion } from '../lib/legal.ts';
 import { route, json, type Ctx, formCapped } from './router.ts';
 import { chainStampFacts } from './auditstamp.ts';
 import { tsaUrls } from './tsa.ts';
@@ -202,6 +203,16 @@ export async function createLogin(c: Ctx, p: { name: string; email: string; pass
       // With a few free signatures to try the product with. Once per person.
       accountId = ownWorkspace(uid, p.name, t);
       run('UPDATE users SET last_account_id=? WHERE id=?', accountId, uid);
+    }
+    // Where the operator publishes its terms, data processing agreement and privacy notice (LEGAL_PAGES=on), the
+    // sign-up form and the provider buttons say that making a login agrees to them. The version is kept with the
+    // login, and with a new workspace, which is the party to the data processing agreement (src/lib/legal.ts). Not
+    // for a login an organisation made through its own sign-in (`org`): that person saw no form, and the
+    // organisation's own account is the party.
+    if (legalPagesOn() && !p.org) {
+      const v = legalVersion();
+      run('UPDATE users SET legal_accepted=?, legal_accepted_at=? WHERE id=?', v, t, uid);
+      if (!invite) run("UPDATE accounts SET legal_version=?, legal_at=?, legal_how='accepted', legal_by=? WHERE id=?", v, t, uid, accountId);
     }
     p.also?.(uid);
   });

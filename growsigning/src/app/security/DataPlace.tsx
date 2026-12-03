@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { dataPlace, notSaid, type DataPlace, type Processor } from '@/lib/dataplace';
 import { readPossible, READ_ALSO } from '@/lib/aiassist';
+import { legalPagesOn } from '@/lib/legal';
 
 // "Where your data is", for /security and for the data processing summary. Every line comes from dataPlace(), which
 // reads the settings the server runs on (src/lib/dataplace.ts). Nothing is typed in here that a deployment could
@@ -13,7 +14,7 @@ const Unstated = ({ children }: { children: string }) => <span className="pub-un
 export const Stated = ({ value, what }: { value: string | null; what: string }) => (value ? <>{value}{/[.!?]$/.test(value) ? '' : '.'}</> : <Unstated>{notSaid(what)}</Unstated>);
 
 const unnamed: Record<Processor['id'], string> = {
-  host: 'The hosting company', edge: 'The network company in front of the host', mail: 'The mail provider', payments: 'The payment provider', google: 'Google', microsoft: 'Microsoft', sms: 'The text message provider', chat: 'The help chat provider',
+  host: 'The hosting company', backups: 'The off-site backup provider', edge: 'The network company in front of the host', mail: 'The mail provider', payments: 'The payment provider', google: 'Google', microsoft: 'Microsoft', sms: 'The text message provider', chat: 'The help chat provider',
 };
 
 /** Everyone else who handles data. On a phone each row becomes a card with its labels written out. */
@@ -61,7 +62,7 @@ export function WhereYourDataIs() {
         </div>
       )}
       <ul className="pub-points" style={{ marginTop: 14 }}>
-        <li><b>A summary you can keep, and what a signed agreement would be.</b><span>The <Link href="/security/processing">data processing summary</Link> says what is processed, for whom, for how long and how it is deleted, on one page you can save as a PDF. It is a description, not a contract. If you need a signed data processing agreement, it is between you and whoever runs this server{d.operator ? <> ({d.operator})</> : null}. The software cannot sign one for them.</span></li>
+        <li><b>A summary you can keep, and what a signed agreement would be.</b><span>The <Link href="/security/processing">data processing summary</Link> says what is processed, for whom, for how long and how it is deleted, on one page you can save as a PDF. It is a description, not a contract. If you need a signed data processing agreement, it is between you and whoever runs this server{d.operator ? <> ({d.operator})</> : null}. The software cannot sign one for them.{legalPagesOn() && <> For this service they offer one to every account: the <Link href="/dpa">data processing agreement</Link>. Their <Link href="/privacy">privacy notice</Link> says what they decide about themselves.</>}</span></li>
       </ul>
     </section>
   );

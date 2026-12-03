@@ -32,6 +32,7 @@ import '@/server/routes-convert';
 import '@/server/routes-disclosure';
 import '@/server/routes-secpolicy';
 import '@/server/routes-colcrypt';
+import '@/server/routes-offsite';
 import '@/server/routes-pages';
 import '@/server/routes-reports';
 import '@/server/routes-bulklists';

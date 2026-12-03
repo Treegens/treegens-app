@@ -88,10 +88,23 @@ export function aiRouting(env: Env = process.env, style: ChatProvider['style'] =
   const only = openRouterHosts(env);
   return { data_collection: 'deny', zdr: true, ...(only.length ? { only, allow_fallbacks: false as const } : {}) };
 }
+/**
+ * Whether the companies that run the model are known by name and country. True for every host but OpenRouter, which
+ * runs no model itself; there it needs OPENROUTER_PROVIDERS (so requests can go nowhere else, aiRouting above) and
+ * OPENROUTER_PROVIDERS_COUNTRY. Until both are set, AI help with documents (src/lib/aiassist.ts assistAllowed) stays
+ * off on this server: the data of a customer's documents may only go to a sub-processor the data processing
+ * agreement names (Annex III of /dpa). The help chat itself, which is sent nothing from a document, is not held back.
+ */
+export function aiRunnersNamed(env: Env = process.env): boolean {
+  const p = chatProvider(env);
+  if (!p || p.style !== 'openrouter') return true;
+  return openRouterHosts(env).length > 0 && !!val(env.OPENROUTER_PROVIDERS_COUNTRY);
+}
+
 /** The pages' words for the same rule, next to OpenRouter's name. */
 export function openRouterLine(env: Env = process.env): string {
   const only = openRouterHosts(env), where = val(env.OPENROUTER_PROVIDERS_COUNTRY);
-  return `Every request tells OpenRouter to pass it only to a company that keeps nothing of it and does not train on it (OpenRouter's zero data retention), and to refuse it rather than send it anywhere else. What OpenRouter itself keeps of what is typed, and whether it trains on it, is set by its own terms. ${only.length ? `The model is run by ${only.join(' or ')}${where ? `, in ${where}` : ''}.` : 'Which of those companies runs the model is chosen by OpenRouter for each request, so it is not named here.'}`;
+  return `Every request tells OpenRouter to pass it only to a company that keeps nothing of it and does not train on it (OpenRouter's zero data retention), and to refuse it rather than send it anywhere else. What OpenRouter itself keeps of what is typed, and whether it trains on it, is set by its own terms. ${only.length ? `The model is run by ${only.join(' or ')}${where ? `, in ${where}` : ''}.` : 'Which of those companies runs the model is chosen by OpenRouter for each request, so it is not named here.'}${aiRunnersNamed(env) ? '' : ' Until they are named, with the country where they run it, the AI is sent nothing from a document on this server.'}`;
 }
 
 /** How many questions the model answers for everyone on this server in a day (UTC). 0 sends none to it. */

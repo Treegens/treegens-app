@@ -14,6 +14,7 @@ import { smsProvider } from './checks.ts';
 import { chatProvider, chatModelOn, INSIDE_NAME, CHAT_SENT, CHAT_WHO, openRouterLine } from './chatprovider.ts';
 import { CHAT_SERVER_KEEPS_NOTHING, CHAT_SERVER_STORES_NOTHING, chatTermsLine } from './chatboundary.ts';
 import { readPossible, READ_SENT, READ_WHO } from './aiassist.ts';
+import { offsiteSentence, offsiteSettings, offsiteCopyWords } from './offsite.ts';
 
 type Env = Record<string, string | undefined>;
 const val = (v: string | undefined): string | null => (v || '').replace(/\s+/g, ' ').trim().slice(0, 200) || null;
@@ -22,7 +23,7 @@ const val = (v: string | undefined): string | null => (v || '').replace(/\s+/g, 
 export const notSaid = (what: string): string => `The operator of this server has not said ${what}. Ask them.`;
 
 export type Processor = {
-  id: 'host' | 'edge' | 'mail' | 'payments' | 'google' | 'microsoft' | 'sms' | 'chat';
+  id: 'host' | 'edge' | 'backups' | 'mail' | 'payments' | 'google' | 'microsoft' | 'sms' | 'chat';
   /** The company, or null when the operator has not named it. */
   name: string | null;
   /** The country it handles the data in, or null when the operator has not stated it. */
@@ -65,12 +66,19 @@ export type DataPlace = {
  *   PAYMENT_PROVIDER_COUNTRY                         which Stripe company the account is with, and its country
  *   SMS_PROVIDER_NAME, SMS_PROVIDER_COUNTRY          the text message provider (the name is known when it is Twilio)
  *   SUPPORT_CHAT_PROVIDER_NAME, SUPPORT_CHAT_PROVIDER_COUNTRY   who writes the help chat's answers (src/lib/chatprovider.ts)
+ *   BACKUP_PROVIDER_NAME, BACKUP_PROVIDER_COUNTRY    the company that keeps off-site backups, and its country;
+ *   BACKUP_REGION_NAME                               where it keeps them (src/lib/offsite.ts reads all three). The row is
+ *                                                    listed when any BACKUP_ setting is set (offSiteBackupsOn below)
  */
 export function dataPlace(env: Env = process.env): DataPlace {
   const operator = val(env.OPERATOR_NAME);
   const region = val(env.DATA_REGION);
   const host = val(env.DATA_HOST);
-  const backups = val(env.DATA_BACKUPS);
+  // DATA_BACKUPS in the operator's words, then the daily off-site copy when it runs here, said from the settings and
+  // from what the server saw (src/lib/offsite.ts): where, how long, encrypted to the owner's key, locked or not.
+  const stated = val(env.DATA_BACKUPS);
+  const offsite = offsiteSentence(env);
+  const backups = stated && offsite ? `${stated}${/[.!?]$/.test(stated) ? '' : '.'} ${offsite}` : stated || offsite;
   const processors: Processor[] = [];
   const off: string[] = [];
   const need = (v: string | null, what: string) => (v ? [] : [notSaid(what)]);
@@ -93,6 +101,29 @@ export function dataPlace(env: Env = process.env): DataPlace {
       who: 'Everyone who opens a page here.',
       missing: [],
     });
+
+  // Off-site backups (the BACKUP_ settings): a company outside the host keeps copies of the database and the stored
+  // files. Listed whenever any BACKUP_ setting is set, so the row cannot be forgotten when backups are switched on.
+  // With the BACKUP_S3_ settings complete, what reaches it, how long each copy is kept and how it is protected are
+  // said from the settings, in the same words as the backups line (offsiteCopyWords, src/lib/offsite.ts).
+  if (offSiteBackupsOn(env)) {
+    // BACKUP_PROVIDER_COUNTRY is where the company is; BACKUP_REGION_NAME where it keeps the copies (Backblaze, Inc.
+    // is in the United States and keeps them in Amsterdam). The table's "Where" says both.
+    const name = val(env.BACKUP_PROVIDER_NAME), home = val(env.BACKUP_PROVIDER_COUNTRY), kept = val(env.BACKUP_REGION_NAME);
+    const set = offsiteSettings(env);
+    const country = kept ? (home ? `${kept} (head office: ${home})` : kept) : home;
+    processors.push({
+      id: 'backups', name, country,
+      purpose: 'Keeps the off-site backups of this server.',
+      // The daily copy is sealed on this server to the owner's key before it leaves (src/server/offsite.ts), and
+      // nothing is sent without that key, so this is true from the moment the settings are complete.
+      data: set.on
+        ? offsiteCopyWords(set.retainDays)
+        : 'Copies of the database and of every stored file: documents, signed PDFs, signatures, names, email addresses, internet addresses and the history of each document.',
+      who: 'Everyone who sends or signs here.',
+      missing: [...need(name, 'which company keeps its off-site backups'), ...need(country, 'in which country its off-site backups are kept')],
+    });
+  }
 
   if (val(env.SMTP_URL)) {
     const name = val(env.MAIL_PROVIDER_NAME), country = val(env.MAIL_PROVIDER_COUNTRY);
@@ -161,6 +192,10 @@ export function dataPlace(env: Env = process.env): DataPlace {
   const unstated = [...need(operator, 'who they are'), ...processors.flatMap((p) => p.missing), ...need(backups, 'whether and where backups are kept')];
   return { operator, region, host, backups, processors, off, unstated };
 }
+
+/** Whether off-site backups are set up: any BACKUP_ setting with a value. */
+export const offSiteBackupsOn = (env: Env = process.env): boolean =>
+  Object.entries(env).some(([k, v]) => /^BACKUP_/.test(k) && !!val(v));
 
 /** Logged once when a production server starts with nothing stated, because the security page then says so to everyone. */
 export function dataPlaceWarning(env: Env = process.env): string | null {

@@ -28,6 +28,8 @@ import { purgeDrafts } from './webforms.ts';
 import { columnsTick } from './colsweep.ts';
 import { acrobatTick } from './acrobat.ts';
 import { referralsTick } from './referrals.ts';
+import { offsiteTick } from './offsite.ts';
+import { legalTick } from './legalnotice.ts';
 // Loaded for what it listens to: what became of a text is written to its envelope's record from there.
 import './signercode.ts';
 
@@ -58,6 +60,9 @@ async function tickOnce() {
     signatures_expired: expireSignatures(), topups_warned: await topUpExpiryNotices(),
     // Invite a friend: rewards that are due, for a friend whose account became real without a signature just now (referrals.ts).
     referrals: await referralsTick(),
+    // The terms, the data processing agreement and the privacy notice, emailed to the owners of accounts that have not
+    // had this version, and a sub-processor switched on without notice told to the operators (legalnotice.ts).
+    legal: await legalTick().catch((e) => (console.error('[cron] legal notices', e?.message), null)),
     retried: await billingRetries(), nudged: await dormancyNudges(), codes_ended: await endRemovedCodes(), purged: await purgeClosedAccounts(),
     // Help requests that have passed the time a person should have answered by: the operators are emailed and the customer is told.
     support: await supportTick(),
@@ -107,5 +112,8 @@ async function tickOnce() {
     // The automatic Adobe Acrobat check: a sample never reported on, no check for too long, and the last 60 kept (acrobat.ts).
     acrobat_check: await acrobatTick().catch((e) => (console.error('[cron] acrobat check', e?.message), null)),
     // With FILE_ENCRYPTION_KEY: database values still in the clear or under an old key, a batch a tick (colsweep.ts).
-    values_encrypted: (() => { try { return columnsTick(); } catch (e: any) { console.error('[cron] encrypted columns', e?.message); return 0; } })() };
+    values_encrypted: (() => { try { return columnsTick(); } catch (e: any) { console.error('[cron] encrypted columns', e?.message); return 0; } })(),
+    // The daily off-site backup when BACKUP_S3_* is set (offsite.ts): started in the background at BACKUP_HOUR, tried
+    // again an hour after a failure, and the operators emailed when it keeps failing. It never holds up the timer.
+    offsite_backup: offsiteTick() };
 }
