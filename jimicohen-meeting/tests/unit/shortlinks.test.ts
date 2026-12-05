@@ -164,11 +164,21 @@ describe('the treely.si names', () => {
       .split('\n')
       .filter((l) => l.trim() && !l.startsWith('#'))
       .map((l) => l.trim().split(/\s+/));
-    expect(rules).toEqual([
+    expect(rules.slice(0, 4)).toEqual([
       ['/jimi', '/meet/index.html', '200!'],
       ['/jimi/*', '/meet/index.html', '200!'],
       ['/ecochampions', '/pod/index.html', '200!'],
       ['/ecochampions/*', '/pod/index.html', '200!'],
+    ]);
+    // Then the netlify.toml rules in their order, the catch-all last and not forced.
+    expect(rules.slice(4)).toEqual([
+      ['https://treely.si/', '/meeting/index.html', '200'],
+      ['/', '/meeting/', '302'],
+      ['/meet/*', '/meet/index.html', '200'],
+      ['/pod/*', '/pod/index.html', '200'],
+      ['/meeting/assets/*', '/meeting/index.html', '404'],
+      ['/meeting/*', '/meeting/index.html', '200'],
+      ['/*', '/meeting/index.html', '200'],
     ]);
   });
 });

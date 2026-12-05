@@ -122,6 +122,20 @@ export function aliasRedirects(): string {
   for (const [alias, name] of Object.entries(SHORT_LINK_ALIASES)) {
     lines.push(`/${alias}  /${name}/index.html  200!`, `/${alias}/*  /${name}/index.html  200!`);
   }
+  // The same rules as netlify.toml, in the same order. Netlify has not applied rules added to netlify.toml
+  // on this site's uploaded deploys, while this file always works, so every rule lives here as well.
+  lines.push(
+    '# treely.si: the platform page at the root, every account under its name.',
+    'https://treely.si/  /meeting/index.html  200',
+    '/  /meeting/  302',
+    '/meet/*  /meet/index.html  200',
+    '/pod/*  /pod/index.html  200',
+    '# A hashed file that is not there is a real 404, never the HTML shell.',
+    '/meeting/assets/*  /meeting/index.html  404',
+    '/meeting/*  /meeting/index.html  200',
+    '# Account pages and the platform pages (treely.si/<name>/..., /signup): last, not forced, so files and the API win.',
+    '/*  /meeting/index.html  200',
+  );
   return `${lines.join('\n')}\n`;
 }
 
