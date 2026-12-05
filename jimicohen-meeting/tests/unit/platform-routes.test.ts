@@ -9,7 +9,7 @@ import { runPlatformScheduled } from '../../server/cron';
 import { accountBySlug, accountCtx, defaultCtx, getAccount, KEYS, listAccounts, type Account } from '../../server/lib/accounts';
 import { rateLimitKey } from '../../server/lib/auth';
 import { signStripePayload } from '../../server/lib/billing';
-import { sha256Hex } from '../../server/lib/crypto';
+import { sha256Hex, signPayload } from '../../server/lib/crypto';
 import type { Ctx, Env } from '../../server/lib/ctx';
 import { buildGoogleAuthUrl, stateAccountSlug } from '../../server/lib/google';
 import { createMockFetch } from '../../server/lib/mocks';
@@ -278,6 +278,14 @@ describe('two accounts never see each other', () => {
     const forged = new Client(ctx);
     forged.cookies.set(`mtg_session_${B.id}`, a.cookies.get(`mtg_session_${A.id}`)!);
     expect((await forged.call('GET', '/admin/bootstrap', { account: 'bob' })).status).toBe(401);
+    // A session signed with Bob's own keys and his password version, but naming Ada, is still no session for Bob.
+    const bob = await accountCtx(ctx, B);
+    const bobAuth = (await bob.kv.getJSON<{ passwordVersion: number }>('auth/admin'))!;
+    const misnamed = new Client(ctx);
+    misnamed.cookies.set(`mtg_session_${B.id}`, signPayload(bob, 'session', { v: bobAuth.passwordVersion, a: A.id }, 600));
+    expect((await misnamed.call('GET', '/admin/bootstrap', { account: 'bob' })).status).toBe(401);
+    misnamed.cookies.set(`mtg_session_${B.id}`, signPayload(bob, 'session', { v: bobAuth.passwordVersion, a: B.id }, 600));
+    expect((await misnamed.call('GET', '/admin/bootstrap', { account: 'bob' })).status).toBe(200);
     // One browser signed in to both.
     const both = new Client(ctx);
     for (const [k, v] of [...a.cookies, ...b.cookies]) both.cookies.set(k, v);
