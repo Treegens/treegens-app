@@ -41,6 +41,7 @@ import {
   normalizeSlug,
   PLAN_PRICE_CENTS,
   PLATFORM_NAME,
+  cachedPlatformTrees,
   platformTrees,
   platformView,
   publicPlan,
@@ -57,7 +58,7 @@ import { assertSameOrigin, createAdminAuth, deviceSetCookie, getAdminAuth, rateL
 import { applyStripeEvent, eventSeen, markEventSeen, openPortal, parseStripeEvent, startCheckout, verifyStripeSignature } from '../lib/billing';
 import { MAX_PASSWORD_LENGTH } from '../lib/crypto';
 import { BASE_PATH, platformBaseUrl, type Ctx } from '../lib/ctx';
-import { emailCanGoOut, renderEmailHtml, renderEmailText, sendEmail } from '../lib/email';
+import { renderEmailHtml, resendCanGoOut, renderEmailText, sendEmail } from '../lib/email';
 import { HttpError, json, readJson, readText, route, type Route } from '../lib/http';
 import { getSite, updateHost, updateSite } from '../lib/repo';
 import { FieldErrors, cleanText, isEmail, isZone } from '../lib/validate';
@@ -112,10 +113,10 @@ async function signedInAccount(base: Ctx, req: Request): Promise<{ account: Acco
   return { account, ctx };
 }
 
-/** The platform's email can go out: the default account's Resend or Gmail (or the local stand-in). */
+/** The platform's email can go out: the default account's Resend (or the local stand-in), never Jimi's own Gmail. */
 async function platformCanEmail(base: Ctx): Promise<boolean> {
   try {
-    return await emailCanGoOut(defaultCtx(base));
+    return await resendCanGoOut(defaultCtx(base));
   } catch {
     return false;
   }
@@ -147,7 +148,7 @@ async function sendVerifyEmail(base: Ctx, account: Account, token: string): Prom
       html: renderEmailHtml({ ...content, site, preheader: 'One tap and your booking page is open.' }),
       fromName: PLATFORM_NAME,
     },
-    { preferResend: true },
+    { resendOnly: true },
   );
   if (!sent.ok) base.log('warn', 'platform: the sign-up email could not be sent', { account: account.id, provider: sent.provider, reason: sent.skipped ?? 'send failed' });
   return sent.ok;
@@ -206,7 +207,7 @@ export const routes: Route[] = [
   // ───────────── treely.si ─────────────
 
   route('GET', '/platform/info', async ({ ctx: base }) => {
-    const [settings, trees, canEmail] = await Promise.all([getPlatformSettings(base), platformTrees(base), platformCanEmail(base)]);
+    const [settings, trees, canEmail] = await Promise.all([getPlatformSettings(base), cachedPlatformTrees(base), platformCanEmail(base)]);
     const info: PlatformInfo = {
       name: PLATFORM_NAME,
       signupsOpen: settings.signupsOpen,
@@ -309,6 +310,8 @@ export const routes: Route[] = [
     if (account === 'default') throw new HttpError(400, 'never_billed', 'This account is never billed.');
     if (!account.verifiedAt) throw new HttpError(409, 'unverified', 'Please confirm your email first. The link is in your inbox.');
     if (account.plan === 'free_code' || account.plan === 'active') throw new HttpError(409, 'already_on_plan', 'Your plan is already running.');
+    // The plan is still there, only its payment failed: a second Checkout would start a second subscription.
+    if (account.plan === 'past_due') throw new HttpError(409, 'use_portal', 'Your plan is still running. Update your card under Manage billing.');
     const back = `${ctx.env.publicBaseUrl}/admin/plan`;
     return json({ url: await startCheckout(base, account, { success: `${back}?checkout=done`, cancel: `${back}?checkout=canceled` }) });
   }),

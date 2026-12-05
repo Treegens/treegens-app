@@ -80,6 +80,17 @@ export async function resolveEmailProvider(ctx: Ctx): Promise<EmailProvider> {
  * Whether sendEmail would hand a message to anyone at all: a provider is set up, or (development and the
  * browser tests) the mock outbox takes it. Email switched off on purpose never goes out.
  */
+/**
+ * True when email can go out through Resend alone (or, in development with nothing configured, the local
+ * outbox). The platform's own mail to strangers (sign-up links) goes this way only, never through the
+ * owner's personal Gmail.
+ */
+export async function resendCanGoOut(ctx: Ctx): Promise<boolean> {
+  const setup = await loadEmailSetup(ctx);
+  if (setup.site.email?.provider === 'none') return false;
+  return setup.resendReady || (ctx.env.mockProviders && setup.provider === 'none');
+}
+
 export async function emailCanGoOut(ctx: Ctx): Promise<boolean> {
   const setup = await loadEmailSetup(ctx);
   if (setup.site.email?.provider === 'none') return false;
@@ -344,6 +355,8 @@ export async function sendEmail(
   opts?: {
     /** alerts to the owner: try Resend first whenever a key and a from address exist, whatever email is set to, then the chosen Gmail */
     preferResend?: boolean;
+    /** Resend (or the local outbox) only, never Gmail: the platform's mail to strangers */
+    resendOnly?: boolean;
   },
 ): Promise<SendResult> {
   const to = cleanAddress(msg.to);
@@ -357,7 +370,7 @@ export async function sendEmail(
     return { ok: false, provider: 'none', error: shortError(err) };
   }
   const { site, secrets, owner } = setup;
-  const provider: EmailProvider = opts?.preferResend && setup.resendReady ? 'resend' : setup.provider;
+  const provider: EmailProvider = (opts?.preferResend || opts?.resendOnly) && setup.resendReady ? 'resend' : opts?.resendOnly ? 'none' : setup.provider;
   const fromName = headerText(msg.fromName, MAX_NAME) || headerText(site.email?.fromName, MAX_NAME) || headerText(site.profile?.name, MAX_NAME) || 'Meetings';
   const replyTo = cleanAddress(msg.replyTo) ?? cleanAddress(site.email?.replyTo) ?? cleanAddress(owner?.email);
 
@@ -380,14 +393,14 @@ export async function sendEmail(
     // An owner alert tries Resend first because Gmail may be the very thing that broke. When Resend
     // fails instead (a domain that was never verified, a revoked key), the Gmail chosen in the settings
     // still gets its turn: an alert that reaches the owner twice beats one that never does.
-    if (sent.ok || setup.provider !== 'gmail' || !owner?.google) return sent;
+    if (sent.ok || opts?.resendOnly || setup.provider !== 'gmail' || !owner?.google) return sent;
     const usual = await viaGmail(owner, owner.google);
     return usual.ok ? usual : sent;
   }
 
   if (provider === 'gmail' && owner?.google) return viaGmail(owner, owner.google);
 
-  if (ctx.env.mockProviders && site.email?.provider !== 'none') {
+  if (ctx.env.mockProviders && site.email?.provider !== 'none' && (!opts?.resendOnly || setup.provider === 'none')) {
     // Local development and end-to-end tests: nothing is configured, so hand the message to the
     // in-process mock (ctx.fetch) in Resend's shape. It lands in the dev outbox. Email that was
     // switched off on purpose stays off here too.

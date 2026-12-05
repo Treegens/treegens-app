@@ -235,6 +235,37 @@ export async function updateAccount(base: Ctx, id: string, fn: (a: Account) => A
   throw new HttpError(503, 'busy', 'The server is busy right now. Please try again in a moment.');
 }
 
+/** How long a sign-up that never proved its email keeps its name and address. */
+export const UNVERIFIED_HOLD_DAYS = 7;
+
+/** True for an account that never proved its email, never had billing, and is older than the hold. */
+export function isStaleUnverified(a: Account, nowMs: number): boolean {
+  if (a.verifiedAt || a.stripe?.customerId || a.plan === 'active' || a.plan === 'past_due') return false;
+  const created = Date.parse(a.createdAt);
+  return Number.isFinite(created) && nowMs - created >= UNVERIFIED_HOLD_DAYS * DAY_MS;
+}
+
+/**
+ * True when the account a name or address points at no longer holds it: it is gone, or it is a stale,
+ * unproven sign-up, which is then retired (its link stops working first, then the record and its data go).
+ */
+async function claimIsFree(base: Ctx, id: unknown): Promise<boolean> {
+  if (!isAccountId(id)) return true;
+  const found = await base.kv.getJSONWithEtag<Account>(KEYS.account(id));
+  if (!found) return true;
+  if (!isStaleUnverified(found.value, base.now().getTime())) return false;
+  const retired = await base.kv.setJSON(KEYS.account(id), { ...found.value, verify: null, disabledAt: base.now().toISOString() }, { onlyIfMatch: found.etag });
+  if (!retired.modified) return false;
+  await base.kv.delete(KEYS.account(id));
+  base.log('info', 'platform: a sign-up that never proved its email was retired', { account: id });
+  try {
+    for (const key of await base.kv.list(accountPrefix(id))) await base.kv.delete(key);
+  } catch (err) {
+    base.log('warn', 'platform: the data of a retired sign-up could not all be removed', { account: id, error: err instanceof Error ? err.name : 'unknown' });
+  }
+  return true;
+}
+
 /**
  * Takes an address and an email for a new account, create-only, so two sign-ups racing for one name (or one
  * address) cannot both win. Answers the new id, or throws 409 with the field that is taken.
@@ -248,13 +279,13 @@ export async function claimAccountNames(base: Ctx, slug: string, email: string):
   if (!(await base.kv.setJSON(emailKey, { id, at }, { onlyIfNew: true })).modified) {
     // A claim whose account was never written (a sign-up that failed half way) is free again.
     const held = await base.kv.getJSONWithEtag<{ id?: string }>(emailKey);
-    const orphan = held && (!isAccountId(held.value.id) || !(await getAccount(base, held.value.id!)));
+    const orphan = held && (await claimIsFree(base, held.value.id));
     if (!held || !orphan || !(await base.kv.setJSON(emailKey, { id, at }, { onlyIfMatch: held.etag })).modified) throw takenEmail();
   }
   const slugKey = KEYS.slug(slug);
   if (!(await base.kv.setJSON(slugKey, { id, at }, { onlyIfNew: true })).modified) {
     const held = await base.kv.getJSONWithEtag<{ id?: string }>(slugKey);
-    const orphan = held && (!isAccountId(held.value.id) || !(await getAccount(base, held.value.id!)));
+    const orphan = held && (await claimIsFree(base, held.value.id));
     if (!held || !orphan || !(await base.kv.setJSON(slugKey, { id, at }, { onlyIfMatch: held.etag })).modified) {
       await base.kv.delete(emailKey).catch(() => undefined);
       throw new HttpError(409, 'slug_taken', 'That name is taken.', { slug: 'That name is taken. Try another one.' });
@@ -268,7 +299,9 @@ export async function slugAvailable(base: Ctx, slug: string): Promise<boolean> {
   if (slugProblem(slug) !== null) return false;
   const held = await base.kv.getJSON<{ id?: string }>(KEYS.slug(slug));
   if (!held) return true;
-  return !isAccountId(held.id) || !(await getAccount(base, held.id!));
+  if (!isAccountId(held.id)) return true;
+  const account = await getAccount(base, held.id);
+  return !account || isStaleUnverified(account, base.now().getTime());
 }
 
 // ───────────────────────── email verification ─────────────────────────
@@ -366,6 +399,27 @@ export async function platformTrees(base: Ctx, accounts?: Account[]): Promise<{ 
   return { total, thisMonth, payingAccounts: paying };
 }
 
+const TREES_CACHE_KEY = 'platform/trees-cache';
+const TREES_CACHE_MS = 5 * 60_000;
+
+/**
+ * platformTrees for the public front page, remembered for a few minutes: without it every visit would read
+ * every account. A paid invoice forgets it (forgetPlatformTrees), so the total moves at once.
+ */
+export async function cachedPlatformTrees(base: Ctx): Promise<{ total: number; thisMonth: number; payingAccounts: number }> {
+  const month = monthOf(base.now());
+  const kept = await base.kv.getJSON<{ at?: number; month?: string; value?: { total: number; thisMonth: number; payingAccounts: number } }>(TREES_CACHE_KEY);
+  const age = base.now().getTime() - (kept?.at ?? 0);
+  if (kept?.value && kept.month === month && age >= 0 && age < TREES_CACHE_MS) return kept.value;
+  const value = await platformTrees(base);
+  await base.kv.setJSON(TREES_CACHE_KEY, { at: base.now().getTime(), month, value }).catch(() => undefined);
+  return value;
+}
+
+export async function forgetPlatformTrees(base: Ctx): Promise<void> {
+  await base.kv.delete(TREES_CACHE_KEY).catch(() => undefined);
+}
+
 /** What the account's dashboard shows about its plan. */
 export function publicPlan(base: Ctx, account: Account | 'default', billingReady: boolean): PublicPlan {
   if (account === 'default') return { isDefault: true, slug: DEFAULT_ACCOUNT_SLUG, plan: 'free_code', open: true, verified: true, trees: 0, treesPerMonth: TREES_PER_MONTH, priceCents: PLAN_PRICE_CENTS, billingReady, hasBilling: false };
@@ -457,7 +511,10 @@ export async function accountCtx(base: Ctx, account: Account | 'default'): Promi
   if (account === 'default') return defaultCtx(base);
   if (!isAccountId(account.id)) throw new Error('accountCtx: invalid account id');
   const platform = platformBaseUrl(base);
-  const lent = await platformProviders(base);
+  // Only an account that proved its email and is not switched off borrows the platform's Google app and
+  // sender: an unproven or switched off one could otherwise spend Jimi's sender reputation and Google's
+  // 100-user allowance from its dashboard.
+  const lent = account.verifiedAt && !account.disabledAt ? await platformProviders(base) : { overrides: {}, fromEmail: '' };
   const embedOrigin = originOf(base.env.embedBaseUrl) || platform;
   const env: Env = {
     ...base.env,
@@ -470,5 +527,5 @@ export async function accountCtx(base: Ctx, account: Account | 'default'): Promi
     overrides: lent.overrides,
     ...(lent.fromEmail ? { platformFromEmail: lent.fromEmail } : {}),
   };
-  return { ...base, kv: prefixKV(base.kv, accountPrefix(account.id)), env, account: { id: account.id, slug: account.slug } };
+  return { ...base, kv: prefixKV(base.kv, accountPrefix(account.id)), env, account: { id: account.id, slug: account.slug, email: account.email } };
 }

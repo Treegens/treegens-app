@@ -256,7 +256,17 @@ async function testEmail(ctx: Ctx, site: SiteSettings, owner: Host | null, to: u
   const typed = typeof to === 'string' ? to.trim() : '';
   if (typed !== '' && !isEmail(typed)) return { ok: false, detail: 'That email address does not look right.' };
   // Without an address the test goes to the owner: the reply-to address, their own, or their Google account.
-  const recipient = typed || [site.email?.replyTo, owner?.email, owner?.google?.email].find((address) => isEmail(address));
+  let recipient = typed || [site.email?.replyTo, owner?.email, owner?.google?.email].find((address) => isEmail(address));
+  // An account sending through the platform's sender (anything but its own Gmail) tests to the address it
+  // signed up with and nowhere else: otherwise this button writes to strangers from the platform's address.
+  if (!isDefaultAccount(ctx) && (await resolveEmailProvider(ctx)) !== 'gmail') {
+    const registered = (ctx.account?.email ?? '').trim();
+    if (!isEmail(registered)) return { ok: false, detail: 'The test email could not be sent.' };
+    if (typed !== '' && typed.toLowerCase() !== registered.toLowerCase()) {
+      return { ok: false, detail: `A test email can only go to the address you signed up with, ${registered}.` };
+    }
+    recipient = registered;
+  }
   if (!recipient) return { ok: false, detail: 'Enter an email address to send the test to.' };
 
   const siteName = site.profile?.name || 'your booking page';

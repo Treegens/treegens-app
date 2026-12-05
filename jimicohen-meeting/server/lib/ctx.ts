@@ -79,6 +79,8 @@ export type LogLevel = 'info' | 'warn' | 'error';
 export interface AccountRef {
   id: string;
   slug: string;
+  /** the address the account signed up with (and proved); absent for the default account */
+  email?: string;
 }
 
 /** Jimi's account: the data that was there before accounts existed, unprefixed. */

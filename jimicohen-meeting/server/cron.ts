@@ -278,7 +278,8 @@ export async function runPlatformScheduled(base: Ctx, opts?: ScheduledRunOptions
   const startedMs = base.now().getTime();
   const deadlineMs = startedMs + RUN_DEADLINE_MS;
   const listed = await step(base, 'listing the accounts', () => listAccounts(base));
-  const others = Array.isArray(listed) ? listed.filter((a) => !a.disabledAt) : [];
+  // An account that never proved its email has no open pages and borrows nothing: it waits until it does.
+  const others = Array.isArray(listed) ? listed.filter((a) => !a.disabledAt && !!a.verifiedAt) : [];
   const summary: Record<string, unknown> = { at: base.now().toISOString() };
 
   summary.default = await runScheduled(defaultCtx(base), {

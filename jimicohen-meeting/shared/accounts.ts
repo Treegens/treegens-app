@@ -24,6 +24,8 @@ export const RESERVED_SLUGS: ReadonlySet<string> = new Set([
   'meet',
   'pod',
   'jimi',
+  'jimicohen',
+  'default',
   'ecochampions',
   'admin',
   'api',

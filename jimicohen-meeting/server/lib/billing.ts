@@ -15,6 +15,7 @@
  */
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import {
+  forgetPlatformTrees,
   getAccount,
   getPlatformSecrets,
   isAccountId,
@@ -26,6 +27,7 @@ import {
   type Account,
   type Plan,
 } from './accounts';
+import { sha256Hex } from './crypto';
 import type { Ctx } from './ctx';
 import { HttpError } from './http';
 
@@ -123,6 +125,9 @@ export async function startCheckout(base: Ctx, account: Account, urls: { success
         },
         quantity: 1,
       };
+  // The same Checkout for the same plan state on the same day (Stripe keeps an idempotency key for 24 hours):
+  // pressing "Start my plan" twice, or in two tabs, cannot start two subscriptions.
+  const attempt = sha256Hex([account.id, account.plan, account.stripe?.statusAt ?? 0, priceId ?? 'price_data', customer, base.now().toISOString().slice(0, 10)].join('|')).slice(0, 40);
   const session = await stripeCall<{ url?: unknown }>(base, secretKey, '/checkout/sessions', {
     mode: 'subscription',
     customer,
@@ -132,7 +137,7 @@ export async function startCheckout(base: Ctx, account: Account, urls: { success
     cancel_url: urls.cancel,
     metadata: { account_id: account.id },
     subscription_data: { metadata: { account_id: account.id } },
-  });
+  }, `checkout-${attempt}`);
   if (typeof session?.url !== 'string' || !/^https?:\/\//.test(session.url)) throw new HttpError(502, 'stripe_failed', 'Stripe could not start this. Please try again in a moment.');
   return session.url;
 }
@@ -342,6 +347,7 @@ export async function applyStripeEvent(base: Ctx, event: StripeEvent): Promise<E
     }
     return next;
   });
+  if (treesAdded > 0) await forgetPlatformTrees(base);
   return { handled: true, accountId: account.id, ...(saved ? { plan: saved.plan } : {}), treesAdded };
 }
 

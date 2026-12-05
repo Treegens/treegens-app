@@ -18,6 +18,7 @@ import { memoryKV } from '../../server/lib/store';
 import { publicRequestUrls } from '../../server/lib/twilio';
 import { readOutbox } from '../../server/routes/dev';
 import { apiRequest, makeTestCtx, type TestCtx } from '../helpers/ctx';
+import { setMain } from '../helpers/google';
 
 const PLATFORM = 'https://treely.si';
 /** Monday 09:00 UTC. A new account works Monday to Friday, 09:00 to 17:00 in its zone (UTC here). */
@@ -640,5 +641,112 @@ describe('the scheduled run across accounts', () => {
     const next = order[(order.indexOf(ranFirst[ranFirst.length - 1]) + 1) % order.length];
     expect(ranFirst).not.toContain(next);
     expect(ranSecond[0]).toBe(next);
+  });
+});
+
+// ───────────────────────── review: defects found before going live ─────────────────────────
+
+describe('review findings', () => {
+  /** Jimi's Resend and verified sender, which every account borrows. */
+  async function platformEmail(ctx: TestCtx): Promise<Client> {
+    const admin = await jimi(ctx);
+    await admin.call('PUT', '/admin/integrations', { body: { resend: { apiKey: 're_platform_key_123' } } });
+    await updateSite(defaultCtx(ctx), (s) => ({ ...s, email: { ...s.email, fromEmail: 'bookings@treely.si' } }));
+    return admin;
+  }
+  const emailsTo = async (ctx: TestCtx, to: string) =>
+    ((await readOutbox(ctx.kv)) as { kind?: string; to?: string[]; from?: string }[]).filter((e) => e.kind === 'email' && e.to?.includes(to));
+
+  it("the dashboard's test email cannot make the platform's sender write to strangers", async () => {
+    const ctx = platform();
+    await platformEmail(ctx);
+    const ada = await verified(ctx, { slug: 'ada', code: 'TREEGEN' });
+    await ada.call('PUT', '/admin/site', { account: 'ada', body: { profile: { name: 'Your bank: urgent' } } });
+    const res = await ada.json<{ ok: boolean }>('POST', '/admin/integrations/test', { account: 'ada', body: { channel: 'email', to: 'victim@example.org' } });
+    await ctx.settle();
+    expect(res.body.ok).toBe(false);
+    expect(await emailsTo(ctx, 'victim@example.org')).toEqual([]);
+    // The owner's own registered address still gets it.
+    const own = await ada.json<{ ok: boolean }>('POST', '/admin/integrations/test', { account: 'ada', body: { channel: 'email' } });
+    expect(own.body.ok).toBe(true);
+    expect(await emailsTo(ctx, 'ada@example.com')).not.toEqual([]);
+  });
+
+  it('an account that has not proven its email, or that is switched off, borrows nothing from the platform', async () => {
+    const ctx = platform();
+    const admin = await platformEmail(ctx);
+    await signUp(ctx, { slug: 'eve', code: 'TREEGEN' });
+    const eve = (await accountBySlug(ctx, 'eve')) as Account;
+    expect((await accountCtx(ctx, eve)).env.overrides).toEqual({});
+    await verified(ctx, { slug: 'ada', code: 'TREEGEN' });
+    const ada = (await accountBySlug(ctx, 'ada')) as Account;
+    expect((await accountCtx(ctx, ada)).env.overrides).toEqual({ resendApiKey: 're_platform_key_123' });
+    await admin.call('PUT', `/platform/admin/accounts/${ada.id}`, { body: { disabled: true } });
+    expect((await accountCtx(ctx, (await getAccount(ctx, ada.id))!)).env.overrides).toEqual({});
+  });
+
+  it('a sign-up that never proves its email does not hold the name or the address for good', async () => {
+    const ctx = platform();
+    expect((await signUp(ctx, { slug: 'victim', email: 'victim@example.org' })).status).toBe(201);
+    // Within the week the claim stands.
+    ctx.clock.advance(2 * 86_400_000);
+    expect((await signUp(ctx, { slug: 'victim', email: 'victim@example.org' })).status).toBe(409);
+    // After it, the owner of the address can have both.
+    ctx.clock.advance(6 * 86_400_000);
+    const real = await signUp(ctx, { slug: 'victim', email: 'victim@example.org' });
+    expect(real.status).toBe(201);
+    const accounts = await listAccounts(ctx);
+    expect(accounts).toHaveLength(1);
+    expect(accounts[0].createdAt).toBe(ctx.now().toISOString());
+    // A proven account is never taken over, however old.
+    await verified(ctx, { slug: 'kept' });
+    ctx.clock.advance(30 * 86_400_000);
+    expect((await signUp(ctx, { slug: 'kept', email: 'kept@example.com' })).status).toBe(409);
+  });
+
+  it('starting the plan twice opens the same Checkout, and a failed payment is put right in the portal, not paid again', async () => {
+    const ctx = platform();
+    const admin = await jimi(ctx);
+    await setStripe(ctx, admin);
+    const owner = await verified(ctx, { slug: 'payer' });
+    const one = await owner.json<{ url: string }>('POST', '/account/checkout', { account: 'payer', body: {} });
+    const two = await owner.json<{ url: string }>('POST', '/account/checkout', { account: 'payer', body: {} });
+    expect(one.status).toBe(200);
+    expect(two.body.url).toBe(one.body.url);
+    const account = (await accountBySlug(ctx, 'payer')) as Account;
+    await webhook(ctx, { id: 'evt_paid', type: 'invoice.paid', data: { object: { id: 'in_1', customer: account.stripe!.customerId, amount_paid: 900 } } });
+    ctx.clock.advance(60_000);
+    await webhook(ctx, { id: 'evt_fail', type: 'invoice.payment_failed', data: { object: { id: 'in_2', customer: account.stripe!.customerId } } });
+    expect(await getAccount(ctx, account.id)).toMatchObject({ plan: 'past_due' });
+    expect((await owner.json('POST', '/account/checkout', { account: 'payer', body: {} })).status).toBe(409);
+  });
+
+  it('the front page does not read every account on every visit', async () => {
+    const ctx = platform();
+    for (const slug of ['one', 'two', 'three']) await verified(ctx, { slug, code: 'TREEGEN' });
+    const visitor = new Client(ctx);
+    expect((await visitor.call('GET', '/platform/info')).status).toBe(200);
+    let reads = 0;
+    const counting: TestCtx = { ...ctx, kv: { ...ctx.kv, getJSON: async (key: string) => (key.startsWith('accounts/') && reads++, ctx.kv.getJSON(key)) } as Ctx['kv'] };
+    const again = await handle(new Request('https://treely.si/meeting/api/platform/info'), counting);
+    expect(again.status).toBe(200);
+    expect(reads).toBe(0);
+  });
+
+  it("sign-up email never goes out through Jimi's own Gmail: only through the platform's Resend", async () => {
+    const ctx = platform();
+    await jimi(ctx);
+    await setMain({ ...defaultCtx(ctx), clock: ctx.clock, logs: ctx.logs, settle: ctx.settle } as TestCtx, 'host_owner', { email: 'jimi@gmail.example', gmailSend: true });
+    const res = await signUp(ctx, { slug: 'stranger', email: 'victim@example.org', code: 'TREEGEN' });
+    expect(res.status).toBe(503);
+    const sent = (await readOutbox(ctx.kv)) as { service?: string; kind?: string; to?: string[] }[];
+    expect(sent.filter((e) => e.service === 'gmail' && e.to?.includes('victim@example.org'))).toEqual([]);
+    expect(ctx.logs.filter((l) => /sign-up email/.test(l.msg))).toEqual([]);
+    expect((await new Client(ctx).json('GET', '/platform/info')).body).toMatchObject({ canEmail: false });
+  });
+
+  it('"default" and the other names of the default account cannot be taken', async () => {
+    const ctx = platform();
+    for (const slug of ['default', 'jimicohen']) expect((await signUp(ctx, { slug })).status, slug).toBe(422);
   });
 });
