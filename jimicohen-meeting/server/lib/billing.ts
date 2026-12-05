@@ -310,7 +310,9 @@ export async function applyStripeEvent(base: Ctx, event: StripeEvent): Promise<E
       case 'checkout.session.completed': {
         const sub = idOf(o.subscription);
         if (sub) next.stripe!.subscriptionId = sub;
-        const paid = ['paid', 'no_payment_required'].includes(str(o.payment_status)) || str(o.status) === 'complete';
+        // Only money that arrived counts: a session can be complete while a bank debit is still clearing
+        // (payment_status 'unpaid'); invoice.paid opens the plan once it does.
+        const paid = ['paid', 'no_payment_required'].includes(str(o.payment_status));
         if (paid) next = withPlan(next, 'active', event, nowIso);
         break;
       }

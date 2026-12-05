@@ -721,6 +721,22 @@ describe('review findings', () => {
     expect((await owner.json('POST', '/account/checkout', { account: 'payer', body: {} })).status).toBe(409);
   });
 
+  it('a Checkout that is complete but not paid yet (a bank debit still clearing) does not open the pages', async () => {
+    const ctx = platform();
+    const admin = await jimi(ctx);
+    await setStripe(ctx, admin);
+    const owner = await verified(ctx, { slug: 'debit' });
+    expect((await owner.call('POST', '/account/checkout', { account: 'debit', body: {} })).status).toBe(200);
+    const account = (await accountBySlug(ctx, 'debit')) as Account;
+    await webhook(ctx, {
+      id: 'evt_async',
+      type: 'checkout.session.completed',
+      data: { object: { id: 'cs_2', customer: account.stripe!.customerId, subscription: 'sub_2', status: 'complete', payment_status: 'unpaid' } },
+    });
+    expect(await getAccount(ctx, account.id)).toMatchObject({ plan: 'pending' });
+    expect((await book(new Client(ctx), 'debit')).status).toBe(403);
+  });
+
   it('the front page does not read every account on every visit', async () => {
     const ctx = platform();
     for (const slug of ['one', 'two', 'three']) await verified(ctx, { slug, code: 'TREEGEN' });

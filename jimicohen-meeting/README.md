@@ -230,25 +230,31 @@ every month**, paid through Stripe. Jimi plants the trees through Treegens himse
 | Per account | Links in emails, texts and invitations are built from `https://treely.si/<name>`. Keys for signing and sealing are derived per account (`server/lib/crypto.ts`), so a session, a manage link or a sealed key of one account is worthless for another. Each account has its own session cookie (`mtg_session_<id>`), so one browser can be signed in to several. |
 | The front end | One app. `/` is the platform's front page (with the trees pledged this month), `/signup`, `/signup/verify`, `/login`, and `/<name>/...` an account's pages, dashboard (`/<name>/admin`) and co-host links. `src/lib/mount.ts` reads which one from the address. The app's files stay under `/meeting/`. |
 | Netlify | The last rule of `netlify.toml` serves the app's page for any other address (not forced, so files, the short pages and the API win), and `https://treely.si/` gets the front page. The alias rules for `/jimi` and `/ecochampions` stay in the generated `_redirects`. Pages outside `/meeting` get the same Content Security Policy from a meta tag in `index.html`; an account's dashboard refuses to show inside a frame itself. |
-| Scheduled work | `runPlatformScheduled` (`server/cron.ts`): Jimi's account first (with the one-time moves, his alone), then the other accounts in turns within the same 25 seconds. A stored cursor (`platform/cron-cursor`) makes the accounts a run did not reach go first next time. Switched off accounts are skipped. |
+| Scheduled work | `runPlatformScheduled` (`server/cron.ts`): Jimi's account first (with the one-time moves, his alone), then the other accounts in turns within the same 25 seconds. A stored cursor (`platform/cron-cursor`) makes the accounts a run did not reach go first next time. Switched off accounts, and accounts that have not proven their email, are skipped. |
 
 **Signing up** asks for a name, an email, a password, the page's name (3 to 30 lower case letters, numbers and
-hyphens, checked live; reserved names such as `meeting`, `meet`, `pod`, `jimi`, `ecochampions`, `admin`, `api`,
+hyphens, checked live; reserved names such as `meeting`, `meet`, `pod`, `jimi`, `jimicohen`, `default`, `ecochampions`, `admin`, `api`,
 `signup`, `login` and the site's own folders can never be taken) and an optional code. The account starts from the
 same starter data Jimi's did, with the owner's name, email and the device's time zone. The browser is signed in at
 once, and a link goes to the email; the account's public pages open only after that link is opened (it works once,
-for 48 hours, and only a keyed hash of it is stored). Sign-ups are limited to 5 an hour per visitor and 100 an hour
-in all. When the platform cannot send email (no Resend key and no Gmail on Jimi's account) the page says that sign-ups
-open soon, and nothing is created.
+for 48 hours, and only a keyed hash of it is stored). A sign-up that has not proven its email after 7 days (and never
+had billing) gives up its name and its email to the next person who signs up with either; its record and data are
+removed then. Sign-ups are limited to 5 an hour per visitor and 100 an hour in all. The platform's own email (the
+sign-up link) goes out only through Jimi's Resend, never through his Gmail: without a Resend key and a verified sender
+on Jimi's account the page says that sign-ups open soon, and nothing is created.
 
 **Plans.** `free_code`, `pending` (signed up, not paid yet), `active`, `past_due` and `canceled`. A paid month
 (Stripe's `invoice.paid`) adds 90 trees to the account and to the total on the front page. A failed payment keeps the
 pages open for 7 days. A `pending` or `canceled` plan, a payment more than 7 days late, an unconfirmed email or an
 account switched off closes the public pages with a plain sentence; the dashboard stays open so the owner can put it
-right (its Plan page has "Start my plan" and "Manage billing"). Jimi's account is never billed.
+right (its Plan page has "Start my plan" and "Manage billing"). Jimi's account is never billed. "Start my plan"
+pressed twice on one day opens the same Checkout (a Stripe idempotency key), and a plan whose payment failed is put
+right under "Manage billing", never with a second Checkout.
 
 **Email for accounts** goes out through Jimi's Resend, from his verified sender address, with the account owner's
-name as the sender name and their email as the reply-to, unless the account connects its own Gmail. The accounts also
+name as the sender name and their email as the reply-to, unless the account connects its own Gmail. Only an account
+that has proven its email and is not switched off borrows Jimi's Resend and Google app; the dashboard's test email
+then goes only to the address the account signed up with. The accounts also
 use Jimi's Google app (one OAuth client for everyone). Twilio and Anthropic keys are each account's own: the
 environment's keys are never lent to an account.
 
