@@ -9,7 +9,7 @@ import type { Theme } from '../../shared/types';
 import { PortalHost } from '../ui/Portal';
 import { ToastProvider } from '../ui/Toast';
 import { cx, useMediaQuery } from '../ui/util';
-import { APP_BASE } from './api';
+import { STATIC_BASE } from './api';
 import { OWN_BOOT_THEME_KEY, STORAGE_KEYS, brandBootThemeKey, storageGetJson, storageSetJson } from './storage';
 import { uses12h, weekStartsOn } from './tz';
 import type { Weekday } from '../../shared/types';
@@ -72,7 +72,7 @@ export function ownBootTheme(): BootTheme {
 export function builtinBrandTheme(brandId: string): BootTheme | null {
   if (!isBrandId(brandId)) return null;
   const brand = BUILTIN_BRANDS[brandId];
-  return { theme: brand.theme, assets: { ...NO_ASSETS, logoUrl: `${APP_BASE}/${brand.art.logo}` } };
+  return { theme: brand.theme, assets: { ...NO_ASSETS, logoUrl: `${STATIC_BASE}/${brand.art.logo}` } };
 }
 
 /**

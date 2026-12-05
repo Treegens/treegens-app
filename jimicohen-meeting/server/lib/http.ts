@@ -116,6 +116,11 @@ export async function readJson<T>(req: Request, maxBytes: number = DEFAULT_JSON_
   return parsed as T;
 }
 
+/** The raw body as text, for a webhook whose signature covers the exact bytes (Stripe). */
+export async function readText(req: Request, maxBytes: number = DEFAULT_JSON_LIMIT): Promise<string> {
+  return decodeUtf8(await readBodyLimited(req, maxBytes));
+}
+
 /** Parses an application/x-www-form-urlencoded body (provider webhooks). */
 export async function readForm(req: Request, maxBytes: number = DEFAULT_FORM_LIMIT): Promise<URLSearchParams> {
   if (mediaType(req) !== 'application/x-www-form-urlencoded') {
@@ -207,7 +212,7 @@ function finalize(res: Response, ctx: Ctx, head: boolean): Response {
  * anything else → 500 carrying the request id (details go to the log only).
  * The most specific pattern wins (more literal segments), then registration order.
  */
-export async function dispatch(routes: Route[], ctx: Ctx, req: Request): Promise<Response> {
+export async function dispatch(routes: Route[], ctx: Ctx, req: Request, opts?: { path?: string; fail?: unknown }): Promise<Response> {
   const startedAt = ctx.now().getTime();
   const method = req.method.toUpperCase();
   const head = method === 'HEAD';
@@ -217,7 +222,10 @@ export async function dispatch(routes: Route[], ctx: Ctx, req: Request): Promise
 
   try {
     const url = new URL(req.url);
-    path = url.pathname;
+    // The account's own form of an address (/meeting/api/a/<slug>/...) is matched as the plain one.
+    path = opts?.path ?? url.pathname;
+    // Something the caller found before any route ran (an unknown account): answered like a route's error.
+    if (opts && 'fail' in opts) throw opts.fail;
     const inApi = path === API_PREFIX || path.startsWith(`${API_PREFIX}/`);
     const segments = inApi ? splitPath(path.slice(API_PREFIX.length) || '/') : null;
 

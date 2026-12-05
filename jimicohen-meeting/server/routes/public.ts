@@ -129,7 +129,11 @@ function icsFilename(slug: string): string {
 }
 
 export const routes: Route[] = [
-  route('GET', '/public/site', async ({ ctx }) => json(await toPublicSite(ctx))),
+  route('GET', '/public/site', async ({ ctx }) => {
+    const site = await toPublicSite(ctx);
+    // A closed account's page says why, and offers nothing to book.
+    return json(ctx.closed ? { ...site, eventTypes: [], closed: ctx.closed } : site);
+  }),
 
   // The booking calendar behind jimicohen.com/meet and /pod. No store writes, whatever it finds.
   route('GET', '/public/short/:name', async ({ ctx, params }) => {

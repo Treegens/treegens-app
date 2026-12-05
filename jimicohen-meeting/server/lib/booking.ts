@@ -60,7 +60,7 @@ import type {
 import { getAdminAuth, rateLimit, rateLimitTake, type RateLimitHit } from './auth';
 import { FEEDS_SOURCE, forgetHostBusy, getBusyForHosts, type BusyProblem } from './busy';
 import { hmacHex, randomId, randomToken, safeEqual, sha256Hex } from './crypto';
-import { BASE_PATH, type Ctx, type KV } from './ctx';
+import { apiBaseUrl, BASE_PATH, type Ctx, type KV } from './ctx';
 import { resolveEmailProvider } from './email';
 import { GoogleApiError, GoogleAuthError, googleCreateEvent, googleDeleteEvent, googleGetEvent, googleGetEventLinks, googleUpdateEvent, type CalendarEventInput } from './google';
 import { accountGone, accountsOf, holderCandidates, mainOf, type AccountRef } from './googleAccounts';
@@ -589,7 +589,7 @@ function publicBookingOf(ctx: Ctx, b: Booking, hosts: Host[], eventType: EventTy
     location,
     canReschedule: open && !!eventType && eventType.active === true,
     canCancel: open,
-    calendarLinks: calendarLinks({ booking: b, hosts: assigned, baseUrl: ctx.env.publicBaseUrl, manageToken: manageToken(ctx, b.id), brandLine: brandLineFor(ctx, site, b) }),
+    calendarLinks: calendarLinks({ booking: b, hosts: assigned, baseUrl: ctx.env.publicBaseUrl, apiBaseUrl: apiBaseUrl(ctx), manageToken: manageToken(ctx, b.id), brandLine: brandLineFor(ctx, site, b) }),
     cancellation: b.cancellation
       ? { at: b.cancellation.at, by: b.cancellation.by, ...(b.cancellation.reason ? { reason: b.cancellation.reason } : {}), ...(byName ? { byName } : {}) }
       : null,

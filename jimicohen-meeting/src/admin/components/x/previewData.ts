@@ -5,7 +5,7 @@
 import type { ThemeAssets } from '../../../../shared/theme';
 import { BUILTIN_BRANDS, eventColorFor, isBrandId } from '../../../../shared/brands';
 import type { AdminBootstrap, AdminHost, BrandId, EventType, LocationConfig, PublicEventType, PublicHost, PublicSite, Theme } from '../../../../shared/types';
-import { APP_BASE, assetUrl } from '../../../lib/api';
+import { STATIC_BASE, assetUrl } from '../../../lib/api';
 
 const LOCATION_LABELS: Record<LocationConfig['type'], string> = {
   google_meet: 'Google Meet',
@@ -112,9 +112,9 @@ export function toBrandPreviewSite(data: AdminBootstrap, owner: AdminHost, brand
   return {
     ...site,
     profile: { name: brand.name, headline: '', welcome: '', avatarUrl: null, links: [] },
-    themeAssets: { ...assets, logoUrl: assets.logoUrl ?? `${APP_BASE}/${brand.art.logo}` },
+    themeAssets: { ...assets, logoUrl: assets.logoUrl ?? `${STATIC_BASE}/${brand.art.logo}` },
     eventTypes: [],
-    brand: { id: brand.id, name: brand.name, iconUrl: `${APP_BASE}/${brand.art.favicon}` },
+    brand: { id: brand.id, name: brand.name, iconUrl: `${STATIC_BASE}/${brand.art.favicon}` },
   };
 }
 

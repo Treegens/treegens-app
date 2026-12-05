@@ -43,6 +43,20 @@ export interface Env {
   embedBaseUrl?: string;
   /** true in local dev / tests: provider calls go to in-process mocks */
   mockProviders: boolean;
+  /**
+   * Origin of the multi-account platform, no trailing slash (https://treely.si). Each account's pages live
+   * at <platformBaseUrl>/<slug>. Falls back to the origin of publicBaseUrl.
+   */
+  platformBaseUrl?: string;
+  /**
+   * Absolute base of the API for this account, no trailing slash. Webhook and image addresses are built
+   * from it. Absent: `${publicBaseUrl}/api` (the default account, as before accounts existed).
+   */
+  apiBaseUrl?: string;
+  /** Where Google sends a sign-in back to. Absent: `${publicBaseUrl}/api/google/callback`. */
+  googleRedirectUri?: string;
+  /** The verified sender address of the platform's Resend, used by accounts that send through the platform. */
+  platformFromEmail?: string;
   /** optional env-level credentials; they win over values saved in the dashboard */
   overrides: {
     googleClientId?: string;
@@ -52,13 +66,35 @@ export interface Env {
     twilioFromNumber?: string;
     anthropicApiKey?: string;
     resendApiKey?: string;
+    /** the platform's Stripe keys (treely.si plans); normally pasted on the Platform page instead */
+    stripeSecretKey?: string;
+    stripeWebhookSecret?: string;
+    stripePriceId?: string;
   };
 }
 
 export type LogLevel = 'info' | 'warn' | 'error';
 
+/** Which account a request or a scheduled run is for. Absent on a context means the default account. */
+export interface AccountRef {
+  id: string;
+  slug: string;
+}
+
+/** Jimi's account: the data that was there before accounts existed, unprefixed. */
+export const DEFAULT_ACCOUNT_ID = 'default';
+export const DEFAULT_ACCOUNT_SLUG = 'jimi';
+
 export interface Ctx {
+  /**
+   * The store as this account sees it. For an account other than the default one it is a prefixed view
+   * (server/lib/store.ts prefixKV): it cannot name a key outside `t/<id>/`.
+   */
   kv: KV;
+  /** The account this context belongs to. Absent: the default account. Keys for signing and sealing are bound to it (crypto.ts). */
+  account?: AccountRef;
+  /** Set while the account's public pages are closed (sign-up not finished, no plan, switched off): what visitors are told. */
+  closed?: { reason: string; message: string };
   env: Env;
   fetch: typeof fetch;
   now: () => Date;
@@ -72,3 +108,34 @@ export interface Ctx {
 /** URL path prefix the app is mounted at. Must match vite `base` and the function `path`. */
 export const BASE_PATH = '/meeting';
 export const API_PREFIX = '/meeting/api';
+
+/** True for the default account (Jimi's), and for a context made before accounts existed. */
+export function isDefaultAccount(ctx: Pick<Ctx, 'account'>): boolean {
+  return !ctx.account || ctx.account.id === DEFAULT_ACCOUNT_ID;
+}
+
+/** The path the account's pages are mounted at: "/meeting" for the default account, "/<slug>" for any other. */
+export function appRoot(ctx: Pick<Ctx, 'account'>): string {
+  return isDefaultAccount(ctx) ? BASE_PATH : `/${ctx.account!.slug}`;
+}
+
+/** The API path of this account for addresses that cannot carry a header (images, downloads, webhooks): "/meeting/api" or "/meeting/api/a/<slug>". */
+export function apiPath(ctx: Pick<Ctx, 'account'>): string {
+  return isDefaultAccount(ctx) ? API_PREFIX : `${API_PREFIX}/a/${ctx.account!.slug}`;
+}
+
+/** Absolute API base of this account, no trailing slash: "https://jimicohen.com/meeting/api", "https://treely.si/meeting/api/a/<slug>". */
+export function apiBaseUrl(ctx: Pick<Ctx, 'env'>): string {
+  return (ctx.env.apiBaseUrl ?? `${ctx.env.publicBaseUrl.replace(/\/+$/, '')}/api`).replace(/\/+$/, '');
+}
+
+/** The platform origin (https://treely.si), else the origin of the public address. */
+export function platformBaseUrl(ctx: Pick<Ctx, 'env'>): string {
+  const explicit = (ctx.env.platformBaseUrl ?? '').replace(/\/+$/, '');
+  if (explicit) return explicit;
+  try {
+    return new URL(ctx.env.publicBaseUrl).origin;
+  } catch {
+    return '';
+  }
+}

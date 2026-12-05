@@ -33,7 +33,7 @@ import type {
   SiteSettings,
 } from '../../shared/types';
 import { hmacHex, randomId, sha256Hex } from './crypto';
-import type { Ctx } from './ctx';
+import { apiBaseUrl, type Ctx } from './ctx';
 import { emailCanGoOut, renderEmailHtml, renderEmailText, sendEmail, urlsIn, type EmailMessage } from './email';
 import { buildBookingIcs, calendarLinks } from './ics';
 import { mainOf } from './googleAccounts';
@@ -1243,7 +1243,7 @@ export function composeBookingEmail(ctx: Ctx, p: MessageParts & { to: string; to
     // Only the calendar file: it has the same UID as the invitation (Google's, or the one attached here), so a
     // calendar that takes both keeps one meeting. "Add to Google" and the Outlook links would make a second,
     // unlinked copy that never moves or goes away with the meeting.
-    const cal = calendarLinks({ booking, hosts: assigned, baseUrl: base, manageToken: token, brandLine: brandLine(site, bookUrlFor(base, site, booking)) });
+    const cal = calendarLinks({ booking, hosts: assigned, baseUrl: base, apiBaseUrl: apiBaseUrl(ctx), manageToken: token, brandLine: brandLine(site, bookUrlFor(base, site, booking)) });
     linksLabel = invited ? 'Not using Google Calendar?' : 'Add to your calendar:';
     links = [{ label: 'Calendar file', url: cal.ics }];
   } else if (audience === 'invitee' && kind === 'reminder' && vars.join_url && !booking.attendance?.confirmedAt) {
@@ -1264,7 +1264,7 @@ export function composeBookingEmail(ctx: Ctx, p: MessageParts & { to: string; to
     ...content,
     site,
     preheader: clip(paragraphs[1] ?? paragraphs[0] ?? heading, 140),
-    avatarUrl: avatarId && /^[A-Za-z0-9_-]{1,80}$/.test(avatarId) ? `${base}/api/assets/${avatarId}` : null,
+    avatarUrl: avatarId && /^[A-Za-z0-9_-]{1,80}$/.test(avatarId) ? `${apiBaseUrl(ctx)}/assets/${avatarId}` : null,
     avatarShape: brand ? 'rounded' : 'circle',
     accentColor: eventColorFor(eventType, brand) || null,
   });

@@ -6,7 +6,7 @@
 import type { Booking, SendResult } from '../../shared/types';
 import { isRateLimitBusy, rateLimit } from './auth';
 import { confirmAttendance, manageToken } from './booking';
-import type { Ctx } from './ctx';
+import { apiBaseUrl, type Ctx } from './ctx';
 import { HttpError, readForm } from './http';
 import { enqueueJob } from './jobs';
 import { claim, getBooking, getBookingIndex, isStorageId, releaseClaim, updateBooking } from './repo';
@@ -57,13 +57,13 @@ const MESSAGE_KIND = /^[a-z_]{1,32}$/;
  * development it needs a public https one. `b` and `k` say which booking and which kind of message it was.
  */
 function statusCallbackUrl(ctx: Ctx, account: TwilioAccount, p: { bookingId?: string; kind?: string }): string | null {
-  const base = ctx.env.publicBaseUrl.replace(/\/+$/, '');
+  const base = apiBaseUrl(ctx);
   if (account.provider !== 'mock' && !/^https:\/\//i.test(base)) return null;
   const query = new URLSearchParams();
   if (p.bookingId && isStorageId(p.bookingId)) query.set('b', p.bookingId);
   if (p.kind && MESSAGE_KIND.test(p.kind)) query.set('k', p.kind);
   const q = query.toString();
-  return `${base}/api/twilio/sms/status${q ? `?${q}` : ''}`;
+  return `${base}/twilio/sms/status${q ? `?${q}` : ''}`;
 }
 
 /**

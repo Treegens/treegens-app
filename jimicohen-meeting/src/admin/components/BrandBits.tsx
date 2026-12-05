@@ -12,6 +12,7 @@ import { Button, ButtonLink, Checkbox, ConfirmDialog, CopyButton, Select, cx, us
 import { BRAND_CHOICES, brandIconUrl, brandIdOf, brandName, coHostsMissing, podOffer, shortLinkRows, whoItBooks, type ShortLinkRow } from '../brands';
 import { displayUrl, firstName, trimUrl } from '../format';
 import { useAdmin } from '../state';
+import { IS_ACCOUNT } from '../../lib/mount';
 import '../../styles/adminbrands.css';
 
 export function BrandChip({ id, className }: { id: BrandId; className?: string }) {
@@ -117,7 +118,7 @@ export function YourLinksCard() {
         </div>
       </div>
       <ul className="ab-links" role="list">
-        {rows ? (
+        {IS_ACCOUNT ? null : rows ? (
           rows.map((row) => <ShortRow key={row.name} row={row} />)
         ) : (
           <li className="ab-links__item">
@@ -222,6 +223,12 @@ function PodOffer() {
 
 /** The "Short links" card above the event list: what each link opens, changed with a confirm. */
 export function ShortLinksCard() {
+  // Short links (jimicohen.com/meet, /pod) are Jimi's own; another account's meetings each have their own address.
+  if (IS_ACCOUNT) return null;
+  return <ShortLinksPanel />;
+}
+
+function ShortLinksPanel() {
   const { data } = useAdmin();
   const rows = shortLinkRows(data);
   const { hash } = useLocation();

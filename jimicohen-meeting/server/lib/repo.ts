@@ -7,7 +7,7 @@ import { isSiteView } from '../../shared/brands';
 import { defaultOwnerHost, defaultSite, starterEventTypes } from '../../shared/defaults';
 import type { Booking, BookingIndexEntry, CallRecord, EventType, Host, Job, Secrets, SiteSettings } from '../../shared/types';
 import { open, randomId, randomToken, seal, sha256Hex } from './crypto';
-import { API_PREFIX, type Ctx, type Env } from './ctx';
+import { apiPath, type Ctx, type Env } from './ctx';
 import { HttpError } from './http';
 import { listKeyPages } from './store';
 
@@ -625,9 +625,9 @@ export async function deleteAsset(ctx: Ctx, id: string): Promise<void> {
   await ctx.kv.delete(`${KEYS.assetPrefix}${id}`);
 }
 
-/** Relative, same-origin URL (the CSP only allows images from 'self'). */
+/** Relative, same-origin URL (the CSP only allows images from 'self'). An image cannot send a header, so the account is in the path. */
 export function assetUrl(ctx: Ctx, id: string | null | undefined): string | null {
-  return isStorageId(id) ? `${API_PREFIX}/assets/${id}` : null;
+  return isStorageId(id) ? `${apiPath(ctx)}/assets/${id}` : null;
 }
 
 // ───────────────────────── cache ─────────────────────────

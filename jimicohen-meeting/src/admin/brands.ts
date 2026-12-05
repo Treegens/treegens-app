@@ -5,7 +5,7 @@
 import { BRAND_IDS, BUILTIN_BRANDS, isBrandId } from '../../shared/brands';
 import { SHORT_LINKS, SHORT_LINK_NAMES, shortLabelOf, type ShortName } from '../../shared/shortLinks';
 import type { AdminBootstrap, AdminHost, BrandId, EventType } from '../../shared/types';
-import { APP_BASE } from '../lib/api';
+import { STATIC_BASE } from '../lib/api';
 import { firstName } from './format';
 
 export interface ShortLinkRow {
@@ -47,7 +47,7 @@ export function brandName(id: string | null | undefined): string | null {
 
 /** The brand's small built-in icon, a same-origin file. */
 export function brandIconUrl(id: BrandId): string {
-  return `${APP_BASE}/${BUILTIN_BRANDS[id].art.favicon}`;
+  return `${STATIC_BASE}/${BUILTIN_BRANDS[id].art.favicon}`;
 }
 
 export const BRAND_CHOICES = BRAND_IDS.map((id) => ({ id, name: BUILTIN_BRANDS[id].name }));

@@ -18,6 +18,13 @@
  *                     for PORT, e.g. http://127.0.0.1:{port}/meeting: the same server under another
  *                     origin, the way the Netlify address relates to jimicohen.com in production
  *   DEV_CRON_SECONDS  run the scheduled job runner on this interval (off by default, use POST /dev/run-jobs)
+ *   PLATFORM_BASE_URL where accounts' pages live (treely.si in production). Default: this server, so
+ *                     http://localhost:<port>/<slug> plays treely.si/<slug>, and / plays treely.si/
+ *
+ * The server also plays Stripe's hosted pages for the Stripe stand-in (server/lib/mocks.ts,
+ * server/lib/stripeDev.ts): /__stripe/checkout/<id> and /__stripe/portal/<id>. Paying or ending the plan
+ * there posts the events Stripe would send, signed with the webhook secret saved on the Platform page, to the
+ * real webhook route. POST /__stripe/renew { customer, failed? } plays a month going by.
  *   LOG_LEVEL         info (default) | warn | error
  *
  * Time can be frozen through POST /meeting/api/dev/clock (see server/routes/dev.ts).
@@ -30,7 +37,10 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { handle } from '../server/api';
-import { runScheduled } from '../server/cron';
+import { getPlatformSecrets } from '../server/lib/accounts';
+import { signStripePayload } from '../server/lib/billing';
+import { devCancelInPortal, devCheckoutSession, devCompleteCheckout, devPortalSession, devRenew, type StripeEventBody } from '../server/lib/stripeDev';
+import { runPlatformScheduled } from '../server/cron';
 import { sha256Hex } from '../server/lib/crypto';
 import { API_PREFIX, BASE_PATH, type Ctx, type Env, type LogLevel } from '../server/lib/ctx';
 import { configureMocks, mockFetch } from '../server/lib/mocks';
@@ -55,6 +65,7 @@ const DIST_DIR = fromEnvPath('DIST_DIR', 'dist/meeting');
 const DATA_DIR = fromEnvPath('DATA_DIR', '.data');
 const PUBLIC_BASE_URL = `http://localhost:${PORT}${BASE_PATH}`;
 const EMBED_BASE_URL = (process.env.EMBED_BASE_URL ?? '').trim().replace('{port}', String(PORT)).replace(/\/+$/, '') || undefined;
+const PLATFORM_BASE_URL = (process.env.PLATFORM_BASE_URL ?? '').trim().replace('{port}', String(PORT)).replace(/\/+$/, '') || `http://localhost:${PORT}`;
 const SETUP_CODE = 'dev-setup-code';
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
 const LOG_RANK: Record<LogLevel, number> = { info: 0, warn: 1, error: 2 };
@@ -69,6 +80,7 @@ const env: Env = {
   secretKey: createHash('sha256').update('meeting dev server secret').digest('base64'),
   setupCodeHash: sha256Hex(SETUP_CODE),
   publicBaseUrl: PUBLIC_BASE_URL,
+  platformBaseUrl: PLATFORM_BASE_URL,
   ...(EMBED_BASE_URL ? { embedBaseUrl: EMBED_BASE_URL } : {}),
   mockProviders: true,
   overrides:
@@ -391,14 +403,143 @@ async function onRequest(req: IncomingMessage, res: ServerResponse): Promise<voi
   }
   if (pathname === `${API_PREFIX}/dev/settle`) return settleBackground(req, res);
   if (pathname === API_PREFIX || pathname.startsWith(`${API_PREFIX}/`)) return serveApi(req, res);
-  if (pathname === '/' || pathname === BASE_PATH) {
+  if (pathname === BASE_PATH) {
     res.writeHead(302, { location: `${BASE_PATH}/`, 'cache-control': 'no-store', 'content-length': '0' });
     res.end();
     return;
   }
+  if (pathname.startsWith('/__stripe/')) return serveStripe(req, res, pathname);
   if (pathname.startsWith(`${BASE_PATH}/`)) return serveStatic(req, res, pathname);
   const short = shortNameOfPath(pathname);
   if (short) return serveShortPage(req, res, short);
+  // treely.si: the platform's page at the root, and every account's pages below their name. The app's page,
+  // like the catch-all rule at the end of netlify.toml (files win, so it only answers what is not a file).
+  return serveAppPage(req, res, pathname);
+}
+
+/** The app's page for a path outside /meeting (treely.si/, treely.si/<slug>/...). Anything that looks like a file stays 404. */
+async function serveAppPage(req: IncomingMessage, res: ServerResponse, pathname: string): Promise<void> {
+  const method = (req.method ?? 'GET').toUpperCase();
+  if (method !== 'GET' && method !== 'HEAD') return sendText(res, 405, 'Method not allowed', { allow: 'GET, HEAD' });
+  if (path.extname(pathname) !== '' || pathname.includes('\0')) return sendText(res, 404, 'Not found');
+  const body = await fileIfExists(path.join(DIST_DIR, 'index.html'));
+  if (!body) return sendText(res, 503, 'The app is not built yet. Run: npm run build\n');
+  const headers = staticHeaders(pathname);
+  headers['content-type'] = MIME['.html'] ?? 'text/html; charset=utf-8';
+  headers['content-length'] = String(body.length);
+  res.writeHead(200, headers);
+  res.end(method === 'HEAD' ? undefined : body);
+}
+
+// ───────────────────────── the Stripe stand-in's pages ─────────────────────────
+
+function escapeHtml(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function sendHtml(res: ServerResponse, status: number, title: string, inner: string): void {
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(title)}</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;background:#f6f9fc;color:#1a1f36;margin:0;padding:24px}main{max-width:420px;margin:40px auto;background:#fff;border-radius:12px;padding:24px;box-shadow:0 2px 12px rgba(0,0,0,.08)}h1{font-size:22px;margin:0 0 8px}.price{font-size:28px;font-weight:600;margin:12px 0}.note{color:#697386;font-size:14px}button,a.btn{display:block;width:100%;box-sizing:border-box;margin-top:12px;padding:12px;border-radius:8px;border:0;background:#635bff;color:#fff;font-size:16px;text-align:center;text-decoration:none;cursor:pointer}a.btn.secondary,button.secondary{background:#e3e8ee;color:#1a1f36}</style></head><body><main>${inner}</main></body></html>`;
+  const body = Buffer.from(html, 'utf8');
+  res.writeHead(status, {
+    'content-type': 'text/html; charset=utf-8',
+    'content-length': String(body.length),
+    'cache-control': 'no-store',
+    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'",
+  });
+  res.end(body);
+}
+
+function redirectTo(res: ServerResponse, location: string): void {
+  res.writeHead(303, { location, 'cache-control': 'no-store', 'content-length': '0' });
+  res.end();
+}
+
+/** Signs each event the way Stripe does and posts it to the app's own webhook route. Answers the statuses. */
+async function deliverStripeEvents(events: StripeEventBody[]): Promise<number[]> {
+  const statuses: number[] = [];
+  for (const event of events) {
+    const ctx = await buildCtx(null);
+    const secret = (await getPlatformSecrets(ctx)).stripeWebhookSecret;
+    if (!secret) {
+      console.warn('[dev-server] Stripe stand-in: no webhook signing secret on the Platform page, so nothing was sent');
+      statuses.push(0);
+      continue;
+    }
+    const payload = JSON.stringify(event);
+    const request = new Request(`${PUBLIC_BASE_URL}/api/stripe/webhook`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'stripe-signature': signStripePayload(payload, secret, Math.floor(ctx.now().getTime() / 1000)) },
+      body: payload,
+    });
+    const response = await handle(request, ctx);
+    statuses.push(response.status);
+  }
+  return statuses;
+}
+
+async function serveStripe(req: IncomingMessage, res: ServerResponse, pathname: string): Promise<void> {
+  const method = (req.method ?? 'GET').toUpperCase();
+  const ctx = await buildCtx(null);
+  const nowMs = ctx.now().getTime();
+  let m = /^\/__stripe\/checkout\/([A-Za-z0-9_]+)(\/pay)?$/.exec(pathname);
+  if (m) {
+    const session = await devCheckoutSession(kv, m[1]);
+    if (!session) return sendHtml(res, 404, 'Not found', '<h1>This checkout link has ended</h1>');
+    if (method === 'POST' && m[2]) {
+      req.resume();
+      const done = await devCompleteCheckout(kv, session.id, nowMs);
+      if (!done) return redirectTo(res, session.successUrl);
+      await deliverStripeEvents(done.events);
+      return redirectTo(res, done.successUrl);
+    }
+    if (method !== 'GET') return sendText(res, 405, 'Method not allowed');
+    const dollars = (session.amount / 100).toFixed(2);
+    return sendHtml(
+      res,
+      200,
+      'Checkout (test)',
+      `<p class="note">Local stand-in for Stripe Checkout. No card is charged.</p><h1>${escapeHtml(session.product || 'Subscription')}</h1><p class="price">$${dollars} per ${escapeHtml(session.interval)}</p>
+<form method="post" action="/__stripe/checkout/${escapeHtml(session.id)}/pay"><button type="submit">Pay $${dollars}</button></form>
+<a class="btn secondary" href="${escapeHtml(session.cancelUrl)}">Back</a>`,
+    );
+  }
+  m = /^\/__stripe\/portal\/([A-Za-z0-9_]+)(\/cancel)?$/.exec(pathname);
+  if (m) {
+    const portal = await devPortalSession(kv, m[1]);
+    if (!portal) return sendHtml(res, 404, 'Not found', '<h1>This billing link has ended</h1>');
+    if (method === 'POST' && m[2]) {
+      req.resume();
+      const done = await devCancelInPortal(kv, portal.id, nowMs);
+      if (done) await deliverStripeEvents(done.events);
+      return redirectTo(res, portal.returnUrl);
+    }
+    if (method !== 'GET') return sendText(res, 405, 'Method not allowed');
+    return sendHtml(
+      res,
+      200,
+      'Billing (test)',
+      `<p class="note">Local stand-in for the Stripe customer portal.</p><h1>Your plan</h1>
+<form method="post" action="/__stripe/portal/${escapeHtml(portal.id)}/cancel"><button type="submit">Cancel plan</button></form>
+<a class="btn secondary" href="${escapeHtml(portal.returnUrl)}">Back</a>`,
+    );
+  }
+  if (pathname === '/__stripe/renew' && method === 'POST') {
+    const raw = (await readBody(req)).toString('utf8');
+    let body: { customer?: unknown; failed?: unknown } = {};
+    try {
+      body = JSON.parse(raw || '{}');
+    } catch {
+      return sendJsonError(res, 400, 'invalid_json', 'Send JSON.');
+    }
+    const customer = typeof body.customer === 'string' ? body.customer : '';
+    const events = await devRenew(kv, customer, nowMs, { failed: body.failed === true });
+    const statuses = await deliverStripeEvents(events);
+    const out = Buffer.from(JSON.stringify({ events: events.map((e) => e.type), statuses }), 'utf8');
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'content-length': String(out.length), 'cache-control': 'no-store' });
+    res.end(out);
+    return;
+  }
   return sendText(res, 404, 'Not found');
 }
 
@@ -436,7 +577,7 @@ async function main(): Promise<void> {
     Number.isFinite(cronSeconds) && cronSeconds >= 1
       ? setInterval(() => {
           buildCtx(null)
-            .then((ctx) => runScheduled(ctx))
+            .then((ctx) => runPlatformScheduled(ctx))
             .catch((err) => console.error('[dev-server] scheduled run failed:', err));
         }, cronSeconds * 1000)
       : null;

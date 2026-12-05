@@ -1,5 +1,5 @@
 import type { Config, Context } from '@netlify/functions';
-import { runScheduled } from '../../server/cron';
+import { runPlatformScheduled } from '../../server/cron';
 import { hasValidSecretKey } from '../../server/lib/crypto';
 import { netlifyCtx } from '../../server/lib/runtime';
 
@@ -12,7 +12,8 @@ export default async (req: Request, context: Context): Promise<Response> => {
   }
   try {
     // Only this function runs the one-time setup of stored data: Netlify runs it for the published deploy alone.
-    ctx.log('info', 'scheduled run finished', await runScheduled(ctx, { oneTimeMoves: true }));
+    // Every account gets its turn; the one-time setup is the default account's alone.
+    ctx.log('info', 'scheduled run finished', await runPlatformScheduled(ctx, { oneTimeMoves: true }));
     return new Response(null, { status: 204 });
   } catch (err) {
     ctx.log('error', 'scheduled run failed', { error: err });

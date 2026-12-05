@@ -1,0 +1,148 @@
+/* The Plan page (an account's dashboard), the Platform page (Jimi's) and the plan banner. */
+
+.pl-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin: 0 auto 16px;
+  max-width: 1120px;
+  padding: 12px 16px;
+  border-radius: var(--a-radius);
+  background: rgb(224 176 78 / 0.16);
+  border: 1px solid rgb(224 176 78 / 0.5);
+  color: var(--a-text);
+  font-size: var(--a-text-sm);
+  line-height: 1.45;
+}
+
+.pl-banner p {
+  min-width: 0;
+  flex: 1 1 260px;
+}
+
+.pl-banner__link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  color: var(--a-primary-text);
+  font-weight: 650;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.pl-plan,
+.pl-trees,
+.pl-page {
+  margin-top: 16px;
+}
+
+.pl-plan .adm-panel__title {
+  text-wrap: balance;
+}
+
+.pl-plan__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  margin-top: 16px;
+}
+
+.pl-trees {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.pl-trees svg {
+  flex: none;
+  color: #1f8a4c;
+}
+
+.pl-trees strong {
+  font-weight: 700;
+}
+
+.pl-page a {
+  color: var(--a-primary-text);
+  overflow-wrap: anywhere;
+}
+
+.pl-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.pl-form__row {
+  display: flex;
+  gap: 10px;
+}
+
+.pl-webhook {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 24px;
+}
+
+.pl-events {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.pl-events code {
+  display: inline-block;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--a-hover);
+  font-size: 0.8125rem;
+}
+
+.pl-table-wrap {
+  margin-top: 12px;
+  overflow-x: auto;
+}
+
+.pl-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--a-text-sm);
+}
+
+.pl-table th,
+.pl-table td {
+  padding: 10px 8px;
+  border-bottom: 1px solid var(--a-border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.pl-table th {
+  color: var(--a-muted);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.pl-table a {
+  color: var(--a-primary-text);
+  white-space: nowrap;
+}
+
+.pl-table__email {
+  overflow-wrap: anywhere;
+}
+
+.pl-table__note {
+  display: block;
+  margin-top: 4px;
+  color: var(--a-muted);
+  font-size: 0.75rem;
+}

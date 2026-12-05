@@ -7,15 +7,18 @@ import BookingManage from './public/BookingManage';
 import BookingPage from './public/BookingPage';
 import Landing from './public/Landing';
 import { AppErrorBoundary, NotFound, RouteFallback } from './ui/AppStates';
+import { MOUNT, mountOf } from './lib/mount';
 
 // The dashboard and the co-host page are separate chunks: invitees never download them.
 const AdminApp = lazy(() => import('./admin/AdminApp'));
 const HostPage = lazy(() => import('./host/HostPage'));
+// treely.si's own pages (the front page, signing up): a chunk of their own as well.
+const PlatformApp = lazy(() => import('./platform/PlatformApp'));
 // UI kit gallery, development only. The import disappears from production builds.
 const Kit = import.meta.env.DEV ? lazy(() => import('./dev/Kit')) : null;
 
 /**
- * Routes (all relative to the /meeting base):
+ * Routes (all relative to the /meeting base, or to /<name> on an account's pages at treely.si/<name>):
  *   /                          Landing: profile and event types
  *   /:slug                     BookingPage: one event type
  *   /booking/:id               BookingManage: details        (?t=<manage token>)
@@ -31,8 +34,36 @@ const SHORT = typeof window !== 'undefined' ? shortNameOfPath(window.location.pa
 /** The path the short page is on: "/meet", or its other name such as "/jimi" (SHORT_LINK_ALIASES). */
 const SHORT_BASE = SHORT ? `/${window.location.pathname.split('/')[1]}` : '';
 
+/**
+ * An address typed with capitals (treely.si/Ada) that is an account's or a short page's in lower case: the
+ * lower case address, which is the one address there is to share.
+ */
+function lowerCaseAddress(): string | null {
+  if (typeof window === 'undefined' || MOUNT.kind !== 'platform' || MOUNT.page !== 'missing') return null;
+  const [, first = '', ...rest] = window.location.pathname.split('/');
+  const lower = first.toLowerCase();
+  if (lower === first) return null;
+  const path = ['', lower, ...rest].join('/');
+  return mountOf(path).kind === 'platform' ? null : `${path}${window.location.search}${window.location.hash}`;
+}
+
 export default function App() {
   if (SHORT) return <ShortLinkApp name={SHORT} base={SHORT_BASE} />;
+  const lower = lowerCaseAddress();
+  if (lower) {
+    window.location.replace(lower);
+    return <RouteFallback />;
+  }
+  if (MOUNT.kind === 'platform') {
+    return (
+      <AppErrorBoundary>
+        <Suspense fallback={<RouteFallback />}>
+          <PlatformApp page={MOUNT.page} />
+        </Suspense>
+      </AppErrorBoundary>
+    );
+  }
+  // Jimi's pages under /meeting, or an account's under /<name>: the same app, mounted on its own path.
   return (
     <AppErrorBoundary>
       <BrowserRouter basename={APP_BASE} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>

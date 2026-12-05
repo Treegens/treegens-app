@@ -35,7 +35,7 @@ import { IANAZone } from 'luxon';
 import { hostFromToken, isAdmin, rateLimit } from '../lib/auth';
 import { syncHostTimezone } from '../lib/busy';
 import { safeEqual } from '../lib/crypto';
-import { BASE_PATH, type Ctx } from '../lib/ctx';
+import { appRoot, BASE_PATH, type Ctx } from '../lib/ctx';
 import { detachEventsOfAccount, queueCalendarBackfill } from '../lib/booking';
 import { buildGoogleAuthUrl, completeGoogleAuth, linkMark, readGoogleState, type GoogleAuthResult } from '../lib/google';
 import { findAccount, mainOf, type ConnectIntent, type ConnectOutcome } from '../lib/googleAccounts';
@@ -136,10 +136,11 @@ export function absoluteReturnUrl(ctx: Ctx, returnTo: string | null | undefined)
   const root = base.pathname.replace(/\/+$/, '');
   const fallback = new URL(`${base.origin}${root}${FALLBACK_ROUTE}`);
   if (typeof returnTo !== 'string' || returnTo.length > 1024 || /[\u0000-\u001F\u007F\\]/.test(returnTo)) return fallback;
-  const inside = returnTo === BASE_PATH || returnTo.startsWith(`${BASE_PATH}/`) || returnTo.startsWith(`${BASE_PATH}?`) || returnTo.startsWith(`${BASE_PATH}#`);
+  const own = appRoot(ctx);
+  const inside = returnTo === own || returnTo.startsWith(`${own}/`) || returnTo.startsWith(`${own}?`) || returnTo.startsWith(`${own}#`);
   if (!inside) return fallback;
   try {
-    const target = new URL(`${base.origin}${root}${returnTo.slice(BASE_PATH.length)}`);
+    const target = new URL(`${base.origin}${root}${returnTo.slice(own.length)}`);
     const stays = target.origin === base.origin && (target.pathname === root || target.pathname.startsWith(`${root}/`)) && !target.pathname.includes('//');
     return stays ? target : fallback;
   } catch {
@@ -174,8 +175,8 @@ function withResult(target: URL, result: Connected | { ok: false; reason: string
 }
 
 /** What to tell a browser that came back from Google without the cookie of the connection it finishes. */
-function unboundReason(returnTo: string): string {
-  return returnTo.startsWith(`${BASE_PATH}/host/`)
+function unboundReason(ctx: Ctx, returnTo: string): string {
+  return returnTo.startsWith(`${appRoot(ctx)}/host/`)
     ? 'This Google sign-in was not started in this browser, or it took too long. Please press Connect Google Calendar again on this page.'
     : 'This Google sign-in was not started in this browser, or it took too long. Please start the connection again from the dashboard.';
 }
@@ -278,7 +279,7 @@ export const routes: Route[] = [
     const token = url.searchParams.get('t');
     const byToken = typeof token === 'string' && token !== '';
     // Where a refusal is shown when this is a page navigation: the page the person came from.
-    const refusalPage = byToken && isStorageId(hostId) ? `${BASE_PATH}/host/${hostId}?t=${encodeURIComponent(token)}` : `${BASE_PATH}${FALLBACK_ROUTE}`;
+    const refusalPage = byToken && isStorageId(hostId) ? `${appRoot(ctx)}/host/${hostId}?t=${encodeURIComponent(token)}` : `${appRoot(ctx)}${FALLBACK_ROUTE}`;
 
     try {
       await rateLimit(ctx, 'google-connect', ctx.ip ?? 'unknown', ATTEMPTS_PER_VISITOR, WINDOW_SEC);
@@ -353,11 +354,11 @@ export const routes: Route[] = [
     // Only the browser that started this connection may finish it, before any code is exchanged.
     if (state && !held.some((n) => safeEqual(n, state.nonce))) {
       ctx.log('warn', 'google: a sign-in came back without the cookie of the browser that started it', { hostId: state.hostId });
-      return redirect(withResult(absoluteReturnUrl(ctx, state.returnTo)!, { ok: false, reason: unboundReason(state.returnTo) }), 302, cookie);
+      return redirect(withResult(absoluteReturnUrl(ctx, state.returnTo)!, { ok: false, reason: unboundReason(ctx, state.returnTo) }), 302, cookie);
     }
 
     // Started from a co-host's private link: that link must still be the current one, before any code is exchanged.
-    const viaLink = !!state && (state.lt !== undefined || state.returnTo.startsWith(`${BASE_PATH}/host/`));
+    const viaLink = !!state && (state.lt !== undefined || state.returnTo.startsWith(`${appRoot(ctx)}/host/`));
     if (state && viaLink) {
       const linkHost = await getHost(ctx, state.hostId);
       const current = typeof linkHost?.inviteTokenHash === 'string' && linkHost.inviteTokenHash !== '' ? linkHost.inviteTokenHash : null;

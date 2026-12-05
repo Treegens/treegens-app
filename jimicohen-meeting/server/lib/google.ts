@@ -8,7 +8,7 @@ import { IANAZone } from 'luxon';
 import { MAX_GOOGLE_ACCOUNTS_PER_HOST } from '../../shared/defaults';
 import type { GoogleAccount, GoogleCalendarListItem, Host, IanaZone } from '../../shared/types';
 import { hmacHex, open, randomToken, seal, sha256Hex, signPayload, verifyPayload } from './crypto';
-import { BASE_PATH, type Ctx } from './ctx';
+import { appRoot, isDefaultAccount, type Ctx } from './ctx';
 import {
   accountCount,
   accountsOf,
@@ -75,7 +75,10 @@ const FREEBUSY_CHUNK_MS = 60 * 86_400_000;
 const FREEBUSY_MAX_CALENDARS = 50;
 const CALENDAR_LIST_MAX_PAGES = 10;
 
-const DEFAULT_RETURN = `${BASE_PATH}/admin`;
+/** Where a sign-in returns when its state names nowhere usable: the account's dashboard. */
+function defaultReturn(ctx: Ctx): string {
+  return `${appRoot(ctx)}/admin`;
+}
 const RECONNECT_MESSAGE = 'Google Calendar needs to be reconnected.';
 
 // ───────────────────────── errors ─────────────────────────
@@ -177,7 +180,33 @@ export const TOO_MANY_ACCOUNTS_MESSAGE = `You have connected ${MAX_GOOGLE_ACCOUN
 // ───────────────────────── OAuth: start ─────────────────────────
 
 export function googleRedirectUri(ctx: Ctx): string {
-  return `${ctx.env.publicBaseUrl}/api/google/callback`;
+  // Every account other than the default one uses the platform's one registered address; the account is in the state.
+  return ctx.env.googleRedirectUri ?? `${ctx.env.publicBaseUrl}/api/google/callback`;
+}
+
+/**
+ * The state Google carries back. For an account other than the default one it starts with "<slug>~", so the
+ * callback (which has no other way to tell) knows whose keys to check the signature with. The prefix itself
+ * proves nothing: a state is only taken when its signature holds for that account's keys.
+ */
+function wrapState(ctx: Ctx, signed: string): string {
+  return isDefaultAccount(ctx) ? signed : `${ctx.account!.slug}~${signed}`;
+}
+
+/** The signed part of a state for this context's account, or '' when the state was made for another account. */
+function unwrapState(ctx: Ctx, state: string): string {
+  if (typeof state !== 'string') return '';
+  const tilde = state.indexOf('~');
+  if (isDefaultAccount(ctx)) return tilde === -1 ? state : '';
+  return tilde !== -1 && state.slice(0, tilde) === ctx.account!.slug ? state.slice(tilde + 1) : '';
+}
+
+/** The account slug a state names, or null for a state of the default account. Read before any check: the callback route uses it to pick the account. */
+export function stateAccountSlug(state: string | null | undefined): string | null {
+  if (typeof state !== 'string') return null;
+  const tilde = state.indexOf('~');
+  if (tilde <= 0 || tilde > 40) return null;
+  return state.slice(0, tilde);
 }
 
 /**
@@ -185,7 +214,8 @@ export function googleRedirectUri(ctx: Ctx): string {
  * (dot segments resolved). Absolute URLs, scheme-relative URLs, backslash tricks and paths
  * that climb out of the base path all give null.
  */
-function safeReturnTo(raw: unknown): string | null {
+function safeReturnTo(ctx: Ctx, raw: unknown): string | null {
+  const root = appRoot(ctx);
   if (typeof raw !== 'string' || raw.length === 0 || raw.length > 1024) return null;
   if (/[\u0000-\u001F\u007F\\]/.test(raw)) return null;
   if (!raw.startsWith('/') || raw.startsWith('//')) return null;
@@ -198,7 +228,7 @@ function safeReturnTo(raw: unknown): string | null {
   if (url.origin !== 'https://return.invalid') return null;
   const path = url.pathname;
   if (path.includes('//')) return null;
-  if (path !== BASE_PATH && !path.startsWith(`${BASE_PATH}/`)) return null;
+  if (path !== root && !path.startsWith(`${root}/`)) return null;
   return `${path}${url.search}${url.hash}`;
 }
 
@@ -244,7 +274,7 @@ export async function buildGoogleAuthUrl(
   if (!creds) {
     throw new HttpError(400, 'google_not_configured', 'Add the Google client ID and client secret under Integrations before connecting a calendar.');
   }
-  const returnTo = safeReturnTo(p.returnTo);
+  const returnTo = safeReturnTo(ctx, p.returnTo);
   if (!returnTo) throw new HttpError(400, 'invalid_return', 'That return address is not allowed.');
   const host = await getHost(ctx, p.hostId);
   if (!host) throw new HttpError(404, 'host_not_found', 'That team member does not exist.');
@@ -280,7 +310,7 @@ export async function buildGoogleAuthUrl(
     access_type: 'offline',
     prompt: chooser ? 'consent select_account' : 'consent',
     include_granted_scopes: 'true',
-    state: signPayload(ctx, STATE_PURPOSE, payload, STATE_TTL_SEC),
+    state: wrapState(ctx, signPayload(ctx, STATE_PURPOSE, payload, STATE_TTL_SEC)),
   });
   if (!chooser && hint.includes('@') && !/\s/.test(hint)) query.set('login_hint', hint);
   return `${AUTH_ENDPOINT}?${query.toString()}`;
@@ -303,11 +333,11 @@ export interface GoogleStateInfo {
  * Spends nothing: completeGoogleAuth still claims the nonce.
  */
 export function readGoogleState(ctx: Ctx, state: string): GoogleStateInfo | null {
-  const payload = verifyPayload<Partial<StatePayload>>(ctx, STATE_PURPOSE, state);
+  const payload = verifyPayload<Partial<StatePayload>>(ctx, STATE_PURPOSE, unwrapState(ctx, state));
   if (!payload || typeof payload.hostId !== 'string' || typeof payload.n !== 'string' || payload.n === '' || typeof payload.returnTo !== 'string') return null;
   const info: GoogleStateInfo = {
     hostId: payload.hostId,
-    returnTo: safeReturnTo(open(ctx, RETURN_PURPOSE, payload.returnTo)) ?? DEFAULT_RETURN,
+    returnTo: safeReturnTo(ctx, open(ctx, RETURN_PURPOSE, payload.returnTo)) ?? defaultReturn(ctx),
     nonce: payload.n,
     intent: intentOf(payload.intent),
   };
@@ -468,11 +498,11 @@ const NO_LONG_TERM_ACCESS = 'Google did not provide long-term access. Open myacc
  * `{ ok: false, returnTo, error }` so the route can always send the browser somewhere sensible.
  */
 export async function completeGoogleAuth(ctx: Ctx, params: URLSearchParams): Promise<GoogleAuthResult> {
-  const payload = verifyPayload<Partial<StatePayload>>(ctx, STATE_PURPOSE, params.get('state') ?? '');
+  const payload = verifyPayload<Partial<StatePayload>>(ctx, STATE_PURPOSE, unwrapState(ctx, params.get('state') ?? ''));
   if (!payload || typeof payload.hostId !== 'string' || typeof payload.n !== 'string' || payload.n === '' || typeof payload.returnTo !== 'string') {
-    return { ok: false, returnTo: DEFAULT_RETURN, error: 'This Google sign-in link has expired. Please start again.' };
+    return { ok: false, returnTo: defaultReturn(ctx), error: 'This Google sign-in link has expired. Please start again.' };
   }
-  const returnTo = safeReturnTo(open(ctx, RETURN_PURPOSE, payload.returnTo)) ?? DEFAULT_RETURN;
+  const returnTo = safeReturnTo(ctx, open(ctx, RETURN_PURPOSE, payload.returnTo)) ?? defaultReturn(ctx);
   const hostId = payload.hostId;
   const intent = intentOf(payload.intent);
   const aid = typeof payload.aid === 'string' && payload.aid !== '' ? payload.aid : undefined;

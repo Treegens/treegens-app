@@ -14,7 +14,7 @@ import {
   timingSafeEqual,
   type ScryptOptions,
 } from 'node:crypto';
-import type { Ctx } from './ctx';
+import { DEFAULT_ACCOUNT_ID, type Ctx } from './ctx';
 
 // ───────────────────────── ids, hashes ─────────────────────────
 
@@ -127,9 +127,21 @@ export function hasValidSecretKey(ctx: Ctx): boolean {
 
 type KeyUse = 'seal' | 'sign' | 'mac';
 
+/**
+ * Every key is bound to the account of the context as well: a token signed, a value sealed or a MAC made for
+ * one account is worthless for any other, also if it were copied across. The default account keeps the
+ * derivation it always had, so its sessions, manage links and sealed keys stay valid.
+ */
+function keyInfo(ctx: Pick<Ctx, 'account'>, use: KeyUse, purpose: string): string {
+  const id = ctx.account?.id;
+  if (!id || id === DEFAULT_ACCOUNT_ID) return `meeting/v1/${use}/${purpose}`;
+  if (!/^[A-Za-z0-9_-]{1,80}$/.test(id)) throw new Error('crypto: invalid account id');
+  return `meeting/v1/account/${id}/${use}/${purpose}`;
+}
+
 function deriveKey(ctx: Ctx, use: KeyUse, purpose: string): Buffer {
   if (typeof purpose !== 'string' || purpose.length === 0 || purpose.length > 200) throw new Error('crypto: invalid purpose');
-  const info = Buffer.from(`meeting/v1/${use}/${purpose}`, 'utf8');
+  const info = Buffer.from(keyInfo(ctx, use, purpose), 'utf8');
   return Buffer.from(hkdfSync('sha256', masterKey(ctx), Buffer.alloc(0), info, 32));
 }
 

@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client';
 import './styles/base.css';
 import './styles/ui.css';
 import App from './App';
+import { MOUNT } from './lib/mount';
 import { OWN_BOOT_THEME_KEY, STORAGE_KEYS, brandBootThemeKey, storageGetJson } from './lib/storage';
 
 function metaContent(name: string): string | null {
@@ -23,9 +24,11 @@ function metaContent(name: string): string | null {
  */
 function prepaint(): void {
   const root = document.documentElement;
-  const base = import.meta.env.BASE_URL.replace(/\/+$/, '');
+  // The app is under /meeting for Jimi, under /<name> for an account (treely.si/<name>), and treely.si's own
+  // pages (the front page, signing up) wear the dashboard's palette.
+  const base = MOUNT.kind === 'account' ? `/${MOUNT.slug}` : import.meta.env.BASE_URL.replace(/\/+$/, '');
   const route = window.location.pathname.slice(base.length);
-  const isDashboard = /^\/admin(\/|$)/.test(route) || (import.meta.env.DEV && /^\/__kit(\/|$)/.test(route));
+  const isDashboard = MOUNT.kind === 'platform' || /^\/admin(\/|$)/.test(route) || (import.meta.env.DEV && /^\/__kit(\/|$)/.test(route));
   root.dataset.surface = isDashboard ? 'admin' : 'public';
   if (isDashboard) return;
   type Boot = { bg?: unknown; scheme?: unknown; brand?: unknown };

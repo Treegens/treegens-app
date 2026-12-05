@@ -4,7 +4,7 @@ import { CloudOff, Compass, RefreshCw, WifiOff } from 'lucide-react';
 import { BUILTIN_BRANDS, isBrandId } from '../../../shared/brands';
 import type { PublicSite, Theme } from '../../../shared/types';
 import type { ThemeAssets } from '../../../shared/theme';
-import { APP_BASE } from '../../lib/api';
+import { STATIC_BASE } from '../../lib/api';
 import { useAppHref } from '../../lib/links';
 import { ThemeScope, cachedTheme } from '../../lib/theme';
 import { Button, ButtonLink, Skeleton, cx } from '../../ui';
@@ -63,8 +63,8 @@ export function PublicPage({ theme, assets, boot: bootTheme, brandId = null, emb
 export function useBrandIcon(brand: PublicSite['brand']): void {
   const iconUrl = brand?.iconUrl ?? null;
   const art = brand && isBrandId(brand.id) ? BUILTIN_BRANDS[brand.id].art : null;
-  const touchUrl = art ? `${APP_BASE}/${art.touchIcon}` : null;
-  const pngUrl = art ? `${APP_BASE}/${art.faviconPng}` : null;
+  const touchUrl = art ? `${STATIC_BASE}/${art.touchIcon}` : null;
+  const pngUrl = art ? `${STATIC_BASE}/${art.faviconPng}` : null;
 
   useEffect(() => {
     if (!touchUrl) return;

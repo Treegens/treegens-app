@@ -1277,15 +1277,16 @@ describe('bookings', () => {
   it('cancels as the host, passing the reason on', async () => {
     const s = await seeded();
     const { booking } = await ok<{ booking: AdminBooking }>(call(s, 'POST', '/admin/bookings/bk_soon/cancel', { reason: '  Something came up,\r\nsorry.  ' }));
-    expect(vi.mocked(cancelBooking)).toHaveBeenLastCalledWith(s.ctx, 'bk_soon', { by: 'host', reason: 'Something came up,\nsorry.' });
+    // The route runs with the default account's context: the same request, the store seen through guardKV.
+    expect(vi.mocked(cancelBooking)).toHaveBeenLastCalledWith(expect.objectContaining({ requestId: s.ctx.requestId, account: { id: 'default', slug: 'jimi' } }), 'bk_soon', { by: 'host', reason: 'Something came up,\nsorry.' });
     expect(booking.status).toBe('cancelled');
     expect(booking.cancellation).toMatchObject({ by: 'host', reason: 'Something came up,\nsorry.' });
     expect(booking.manageUrl).toContain('/booking/bk_soon?t=');
 
     await ok(call(s, 'POST', '/admin/bookings/bk_later/cancel', {}));
-    expect(vi.mocked(cancelBooking)).toHaveBeenLastCalledWith(s.ctx, 'bk_later', { by: 'host' });
+    expect(vi.mocked(cancelBooking)).toHaveBeenLastCalledWith(expect.objectContaining({ requestId: s.ctx.requestId }), 'bk_later', { by: 'host' });
     await ok(call(s, 'POST', '/admin/bookings/bk_now/cancel', { reason: 12345 }));
-    expect(vi.mocked(cancelBooking)).toHaveBeenLastCalledWith(s.ctx, 'bk_now', { by: 'host' });
+    expect(vi.mocked(cancelBooking)).toHaveBeenLastCalledWith(expect.objectContaining({ requestId: s.ctx.requestId }), 'bk_now', { by: 'host' });
 
     const calls = vi.mocked(cancelBooking).mock.calls.length;
     expect((await errorOf(call(s, 'POST', '/admin/bookings/bk_missing/cancel', {}), 404)).code).toBe('not_found');
@@ -1675,6 +1676,7 @@ describe('integrations', () => {
     const s = await signIn();
     expect(await ok(call(s, 'GET', '/admin/integrations'))).toEqual({
       baseUrl: TEST_BASE_URL,
+      apiBaseUrl: `${TEST_BASE_URL}/api`,
       google: { configured: false, redirectUri: `${TEST_BASE_URL}/api/google/callback`, ownerConnected: false },
       twilio: { configured: false, calls: false },
       anthropic: { configured: false, model: 'claude-haiku-5-5' },

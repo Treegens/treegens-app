@@ -13,6 +13,12 @@
   directory = "netlify/functions"
   node_bundler = "esbuild"
 
+# treely.si is the platform: its own page at the root (src/platform), every account's pages below their name.
+[[redirects]]
+  from = "https://treely.si/"
+  to = "/meeting/index.html"
+  status = 200
+
 [[redirects]]
   from = "/"
   to = "/meeting/"
@@ -41,6 +47,15 @@
 # SPA fallback. Not forced, so real files (assets) and the API function win.
 [[redirects]]
   from = "/meeting/*"
+  to = "/meeting/index.html"
+  status = 200
+
+# Every account's pages (treely.si/<name>, /<name>/<meeting>, /<name>/admin, ...) and the platform's own
+# (treely.si/signup): the app's page, which reads the name from the address. Last, and not forced, so the
+# rules above, every file and the API function win. The treely.si names of the short pages (/jimi,
+# /ecochampions) are forced rules in public/_redirects, which Netlify reads before this file.
+[[redirects]]
+  from = "/*"
   to = "/meeting/index.html"
   status = 200
 

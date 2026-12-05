@@ -53,7 +53,7 @@ import { rateLimit, requireAdmin } from '../lib/auth';
 import { cancelBooking } from '../lib/booking';
 import { isBuiltinAssetId } from '../lib/builtinAssets';
 import { randomId } from '../lib/crypto';
-import type { Ctx } from '../lib/ctx';
+import { DEFAULT_ACCOUNT_SLUG, isDefaultAccount, type Ctx } from '../lib/ctx';
 import { disconnectAllGoogle } from '../lib/google';
 import { googleRemovalPreview, removeHostGoogleAccount, removeMainGoogleAccount } from '../lib/googleRemoval';
 import { type Handler, HttpError, json, readJson, route, type Route } from '../lib/http';
@@ -123,6 +123,11 @@ async function adminBookingResponse(ctx: Ctx, booking: Booking): Promise<Respons
  * `setBrand`: the request chose the brand. Otherwise the stored brand is kept (a tab opened before brands never sends it).
  */
 async function saveValidated(ctx: Ctx, eventType: EventType, opts?: { setBrand?: boolean }): Promise<EventType> {
+  // The built-in brands (Eco Champions) are the default account's own; another account's meetings are always in its own look.
+  if (!isDefaultAccount(ctx)) {
+    delete eventType.brandId;
+    opts = { ...opts, setBrand: true };
+  }
   try {
     return await saveEventType(ctx, eventType, opts);
   } catch (err) {
@@ -232,6 +237,7 @@ export const routes: Route[] = [
     const [site, hosts, eventTypes] = await Promise.all([getSite(ctx), listHosts(ctx), listEventTypes(ctx)]);
     const owner = ownerOf(hosts, site);
     const bootstrap: AdminBootstrap = {
+      account: { slug: ctx.account?.slug ?? DEFAULT_ACCOUNT_SLUG, isDefault: isDefaultAccount(ctx) },
       site,
       // The owner first, then the team in the order they joined.
       hosts: [...hosts].sort((a, b) => Number(b.id === owner?.id) - Number(a.id === owner?.id)).map((h) => toAdminHost(ctx, h)),
@@ -551,6 +557,7 @@ export const routes: Route[] = [
 
   // The owner's changes to a built-in brand: its look (a partial theme, as in PUT /admin/site), logo and sender name.
   admin('PUT', '/admin/brands/:id', async ({ ctx, req, params }) => {
+    if (!isDefaultAccount(ctx)) throw missing('This is not available for this account.');
     const body = await readJson(req);
     const apply = await prepareBrandPatch(ctx, await getSite(ctx), params.id, body);
     const site = await updateSite(ctx, apply);
@@ -560,6 +567,7 @@ export const routes: Route[] = [
   // What a short link opens. With `brand: true` the event first gets the link's own look (Eco Champions for
   // /pod, the owner's own for /meet). The map is written last; when that fails the brand change stays.
   admin('PUT', '/admin/short-links', async ({ ctx, req }) => {
+    if (!isDefaultAccount(ctx)) throw missing('This is not available for this account.');
     const body = await readJson<Record<string, unknown>>(req);
     const b = isPlainObject(body) ? body : {};
     const errors = new FieldErrors();

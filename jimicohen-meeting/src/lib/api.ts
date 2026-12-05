@@ -36,8 +36,14 @@ import type {
   IntegrationTestResponse,
   IntegrationsStatus,
   IntegrationsUpdate,
+  PlatformAccountRow,
+  PlatformInfo,
+  PlatformSettingsView,
   PublicBooking,
   PublicEventResponse,
+  PublicPlan,
+  SignupRequest,
+  SignupResponse,
   PublicSite,
   SharedHoursCheck,
   ShortLinkResponse,
@@ -47,14 +53,26 @@ import type {
   Theme,
 } from '../../shared/types';
 import { ApiFailure, defaultMessageForStatus } from './apiError';
+import { ACCOUNT_SLUG, STATIC_BASE } from './mount';
 import { readFileAsDataUrl } from '../ui/util';
 
 export { ApiFailure, errorMessage, isApiFailure } from './apiError';
 
-/** "/meeting": the path the app is mounted at, without a trailing slash. */
-export const APP_BASE = import.meta.env.BASE_URL.replace(/\/+$/, '');
-/** "/meeting/api" */
-export const API_BASE = `${APP_BASE}/api`;
+/**
+ * The path the app's pages are mounted at, without a trailing slash: "/meeting" for the default account,
+ * "/<name>" on an account's pages (treely.si/<name>). The app's files are under STATIC_BASE either way.
+ */
+export const APP_BASE = ACCOUNT_SLUG ? `/${ACCOUNT_SLUG}` : STATIC_BASE;
+export { STATIC_BASE };
+/** "/meeting/api": every call goes here; an account's pages name the account in a header. */
+export const API_BASE = `${STATIC_BASE}/api`;
+/**
+ * The API for addresses that cannot carry a header (an image, a download, a page Google is opened from):
+ * "/meeting/api", or "/meeting/api/a/<name>" on an account's pages.
+ */
+export const API_URL_BASE = ACCOUNT_SLUG ? `${API_BASE}/a/${encodeURIComponent(ACCOUNT_SLUG)}` : API_BASE;
+/** The header that names the account (server/routes/platform.ts ACCOUNT_HEADER). */
+export const ACCOUNT_HEADER = 'X-Meeting-Account';
 
 type Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
 type QueryValue = string | number | boolean | null | undefined;
@@ -87,7 +105,7 @@ function notifyUnauthorized(path: string, status: number): void {
   if (status === 401 && path.startsWith('/admin') && onUnauthorized) onUnauthorized();
 }
 
-async function request<T>(method: Method, path: string, options: { query?: Query; body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
+async function request<T>(method: Method, path: string, options: { query?: Query; body?: unknown; signal?: AbortSignal; noAccount?: boolean } = {}): Promise<T> {
   if (import.meta.env.DEV && import.meta.env.VITE_MOCK_API) {
     const { mockRequest } = await import('../dev/mockApi');
     try {
@@ -99,6 +117,8 @@ async function request<T>(method: Method, path: string, options: { query?: Query
   }
 
   const headers: Record<string, string> = { Accept: 'application/json', 'X-Requested-With': 'meeting' };
+  // On an account's pages every call is that account's. The platform's own pages and Jimi's send none.
+  if (ACCOUNT_SLUG && !options.noAccount) headers[ACCOUNT_HEADER] = ACCOUNT_SLUG;
   let body: string | undefined;
   if (options.body !== undefined) {
     headers['Content-Type'] = 'application/json';
@@ -239,12 +259,12 @@ export async function confirmBooking(id: string, token: string, as?: 'host'): Pr
 
 /** URL of the .ics download for a booking (GET /public/bookings/:id/ics?t=). */
 export function bookingIcsUrl(id: string, token: string): string {
-  return `${API_BASE}/public/bookings/${enc(id)}/ics?t=${enc(token)}`;
+  return `${API_URL_BASE}/public/bookings/${enc(id)}/ics?t=${enc(token)}`;
 }
 
 /** URL an uploaded image is served from (GET /assets/:id), or null without an id. */
 export function assetUrl(id: string | null | undefined): string | null {
-  return id ? `${API_BASE}/assets/${enc(id)}` : null;
+  return id ? `${API_URL_BASE}/assets/${enc(id)}` : null;
 }
 
 /** Absolute URL of an app route, for sharing: appUrl('/intro') → "https://jimicohen.com/meeting/intro". */
@@ -478,7 +498,7 @@ export async function deleteAdminBooking(id: string, opts?: { leaveCalendarEvent
 
 /** URL of the CSV export (GET /admin/bookings.csv). Use it as a download link. */
 export function bookingsCsvUrl(query?: { scope?: BookingsQuery['scope']; q?: string }): string {
-  return `${API_BASE}/admin/bookings.csv${queryString(query)}`;
+  return `${API_URL_BASE}/admin/bookings.csv${queryString(query)}`;
 }
 
 /** GET /admin/integrations: connection status. Never contains secrets. */
@@ -594,7 +614,7 @@ export function googleConnectUrl({ hostId, returnTo, gmail = false, token, switc
     const intent = add ? '&mock_google_intent=extra' : accountId ? `&mock_google_intent=reconnect&mock_google_account=${enc(accountId)}` : switchAccount ? '&mock_google_intent=replace' : '';
     return `${returnTo}${sep}google=connected&mock_google_host=${enc(hostId)}${gmail ? '&mock_google_gmail=1' : ''}${intent}`;
   }
-  return `${API_BASE}/google/connect${queryString({
+  return `${API_URL_BASE}/google/connect${queryString({
     host: hostId,
     gmail: gmail && !add ? 1 : 0,
     return: returnTo,
@@ -607,3 +627,71 @@ export function googleConnectUrl({ hostId, returnTo, gmail = false, token, switc
 
 /** The query parameters a return from Google leaves on the page it lands on. Read them, then remove them. */
 export const GOOGLE_RETURN_PARAMS = ['google', 'reason', 'zone', 'gresult', 'gaccount', 'gnote', 'gwanted'] as const;
+
+// ═════════════════════════════ the platform (treely.si) ═════════════════════════════
+
+/** GET /platform/info: the price, the pledge, trees so far, whether sign-ups are open. */
+export function getPlatformInfo(opts?: CallOptions): Promise<PlatformInfo> {
+  return request('GET', '/platform/info', { ...opts, noAccount: true });
+}
+
+/** GET /platform/slug?name=: is this address free? */
+export function checkSlug(name: string, opts?: CallOptions): Promise<{ slug: string; available: boolean; problem?: string }> {
+  return request('GET', '/platform/slug', { query: { name }, ...opts, noAccount: true });
+}
+
+/** POST /platform/signup: makes the account and signs this browser in to it. */
+export function signUp(body: SignupRequest): Promise<SignupResponse> {
+  return request('POST', '/platform/signup', { body, noAccount: true });
+}
+
+/** POST /platform/verify: the link from the sign-up email, used once. Signs this browser in. */
+export function verifySignup(slug: string, token: string): Promise<{ slug: string; dashboardUrl: string; already?: boolean }> {
+  return request('POST', '/platform/verify', { body: { slug, t: token }, noAccount: true });
+}
+
+/** GET /account/plan: this account's plan (its dashboard only). */
+export function getPlan(opts?: CallOptions): Promise<PublicPlan> {
+  return request('GET', '/account/plan', opts);
+}
+
+/** POST /account/checkout: the address of Stripe Checkout for the plan. */
+export async function startPlanCheckout(): Promise<string> {
+  return (await request<{ url: string }>('POST', '/account/checkout', { body: {} })).url;
+}
+
+/** POST /account/portal: the address of Stripe's billing page. */
+export async function openBillingPortal(): Promise<string> {
+  return (await request<{ url: string }>('POST', '/account/portal', { body: {} })).url;
+}
+
+/** POST /account/verify/resend: the link that proves the email, once more. */
+export async function resendVerifyEmail(): Promise<void> {
+  await request('POST', '/account/verify/resend', { body: {} });
+}
+
+/** GET /platform/admin: the Platform page (the default account's dashboard). */
+export function getPlatformAdmin(opts?: CallOptions): Promise<PlatformSettingsView> {
+  return request('GET', '/platform/admin', { ...opts, noAccount: true });
+}
+
+export interface PlatformAdminUpdate {
+  freeCode?: { enabled?: boolean; code?: string };
+  signupsOpen?: boolean;
+  stripe?: { secretKey?: string; webhookSecret?: string; priceId?: string };
+}
+
+/** PUT /platform/admin: only what is sent changes; an empty key clears it. */
+export function savePlatformAdmin(update: PlatformAdminUpdate): Promise<PlatformSettingsView> {
+  return request('PUT', '/platform/admin', { body: update, noAccount: true });
+}
+
+/** GET /platform/admin/accounts */
+export function getPlatformAccounts(opts?: CallOptions): Promise<{ accounts: PlatformAccountRow[]; trees: PlatformInfo['trees'] }> {
+  return request('GET', '/platform/admin/accounts', { ...opts, noAccount: true });
+}
+
+/** PUT /platform/admin/accounts/:id: switch an account off, or on again. */
+export async function setAccountDisabled(id: string, disabled: boolean): Promise<PlatformAccountRow> {
+  return unwrap(await request('PUT', `/platform/admin/accounts/${enc(id)}`, { body: { disabled }, noAccount: true }), 'account');
+}

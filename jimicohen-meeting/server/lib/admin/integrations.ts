@@ -17,7 +17,7 @@ import type {
   SiteSettings,
 } from '../../../shared/types';
 import { randomId } from '../crypto';
-import type { Ctx } from '../ctx';
+import { apiBaseUrl, isDefaultAccount, type Ctx } from '../ctx';
 import { renderEmailHtml, renderEmailText, resolveEmailProvider, sendEmail } from '../email';
 import { GoogleApiError, GoogleAuthError, googleFreeBusy, googleRedirectUri } from '../google';
 import { accountsOf, findAccount, type AccountRef } from '../googleAccounts';
@@ -110,6 +110,8 @@ export async function integrationsStatus(ctx: Ctx, known?: { site?: SiteSettings
 
   return {
     baseUrl: ctx.env.publicBaseUrl,
+    apiBaseUrl: apiBaseUrl(ctx),
+    ...(isDefaultAccount(ctx) ? {} : { platform: { google: !!ctx.env.overrides?.googleClientId, email: !!ctx.env.overrides?.resendApiKey && !!ctx.env.platformFromEmail } }),
     google,
     twilio: twilioStatus,
     anthropic: { configured: isSet(secrets.anthropic?.apiKey), model: site.assistant?.model || DEFAULT_MODEL },

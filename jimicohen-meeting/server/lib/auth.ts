@@ -7,7 +7,7 @@
 import { randomInt } from 'node:crypto';
 import type { Host } from '../../shared/types';
 import { hashPassword, hmacHex, randomToken, safeEqual, sha256Hex, signPayload, verifyPayload } from './crypto';
-import { BASE_PATH, type Ctx } from './ctx';
+import { BASE_PATH, isDefaultAccount, type Ctx } from './ctx';
 import { HttpError } from './http';
 import { getHost, KEYS } from './repo';
 
@@ -226,16 +226,34 @@ function cookieAttributes(secure: boolean): string {
   return `Path=${BASE_PATH}; HttpOnly; ${secure ? 'Secure; ' : ''}SameSite=Lax`;
 }
 
+/**
+ * Each account has a cookie of its own, so one browser can be signed in to two accounts at once and a
+ * session for one never travels with requests for another. The default account keeps its old name.
+ */
+export function sessionCookieName(ctx?: Pick<Ctx, 'account'>): string {
+  return !ctx || isDefaultAccount(ctx) ? SESSION_COOKIE : `${SESSION_COOKIE}_${ctx.account!.id}`;
+}
+
+/** What a session names: the password version, and for any account but the default one, the account. */
+function sessionPayload(ctx: Pick<Ctx, 'account'>, passwordVersion: number): { v: number; a?: string } {
+  return isDefaultAccount(ctx) ? { v: passwordVersion } : { v: passwordVersion, a: ctx.account!.id };
+}
+
+/** True when a verified session payload belongs to this context's account. */
+function sameAccount(ctx: Pick<Ctx, 'account'>, p: { a?: unknown }): boolean {
+  return isDefaultAccount(ctx) ? p.a === undefined : p.a === ctx.account!.id;
+}
+
 /** Set-Cookie value for a fresh 30 day session. `Secure` is dropped only on a plain-http dev origin. */
 export function sessionSetCookie(ctx: Ctx, passwordVersion: number): string {
-  const token = signPayload(ctx, SESSION_PURPOSE, { v: passwordVersion }, SESSION_TTL_SEC);
-  return `${SESSION_COOKIE}=${token}; ${cookieAttributes(!isDev(ctx))}; Max-Age=${SESSION_TTL_SEC}`;
+  const token = signPayload(ctx, SESSION_PURPOSE, sessionPayload(ctx, passwordVersion), SESSION_TTL_SEC);
+  return `${sessionCookieName(ctx)}=${token}; ${cookieAttributes(!isDev(ctx))}; Max-Age=${SESSION_TTL_SEC}`;
 }
 
 /** Set-Cookie value that removes the session. Pass `ctx` so the attributes mirror the cookie that was set. */
 export function sessionClearCookie(ctx?: Ctx): string {
   const secure = ctx ? !isDev(ctx) : true;
-  return `${SESSION_COOKIE}=; ${cookieAttributes(secure)}; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT`;
+  return `${sessionCookieName(ctx)}=; ${cookieAttributes(secure)}; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT`;
 }
 
 // ───────────────────────── known device cookie ─────────────────────────
@@ -251,17 +269,22 @@ export const DEVICE_COOKIE = 'mtg_device';
 export const DEVICE_TTL_SEC = 400 * 24 * 60 * 60;
 const DEVICE_PURPOSE = 'device';
 
+/** The device cookie of this context's account (see sessionCookieName). */
+export function deviceCookieName(ctx?: Pick<Ctx, 'account'>): string {
+  return !ctx || isDefaultAccount(ctx) ? DEVICE_COOKIE : `${DEVICE_COOKIE}_${ctx.account!.id}`;
+}
+
 export function deviceSetCookie(ctx: Ctx, passwordVersion: number): string {
-  const token = signPayload(ctx, DEVICE_PURPOSE, { v: passwordVersion }, DEVICE_TTL_SEC);
-  return `${DEVICE_COOKIE}=${token}; ${cookieAttributes(!isDev(ctx))}; Max-Age=${DEVICE_TTL_SEC}`;
+  const token = signPayload(ctx, DEVICE_PURPOSE, sessionPayload(ctx, passwordVersion), DEVICE_TTL_SEC);
+  return `${deviceCookieName(ctx)}=${token}; ${cookieAttributes(!isDev(ctx))}; Max-Age=${DEVICE_TTL_SEC}`;
 }
 
 /** True when the request carries a device cookie issued for the current password. */
 export function isKnownDevice(ctx: Ctx, req: Request, admin: AdminAuth | null): boolean {
   if (!admin) return false;
-  return cookieValues(req, DEVICE_COOKIE)
-    .map((token) => verifyPayload<{ v?: unknown }>(ctx, DEVICE_PURPOSE, token))
-    .some((p) => p !== null && p.v === admin.passwordVersion);
+  return cookieValues(req, deviceCookieName(ctx))
+    .map((token) => verifyPayload<{ v?: unknown; a?: unknown }>(ctx, DEVICE_PURPOSE, token))
+    .some((p) => p !== null && p.v === admin.passwordVersion && sameAccount(ctx, p));
 }
 
 /** Every value sent for `name` (a browser can hold several cookies with one name on different paths). */
@@ -279,9 +302,9 @@ function cookieValues(req: Request, name: string): string[] {
 }
 
 export async function isAdmin(ctx: Ctx, req: Request): Promise<boolean> {
-  const versions = cookieValues(req, SESSION_COOKIE)
-    .map((token) => verifyPayload<{ v?: unknown }>(ctx, SESSION_PURPOSE, token))
-    .filter((p): p is { v: number } => p !== null && typeof p.v === 'number');
+  const versions = cookieValues(req, sessionCookieName(ctx))
+    .map((token) => verifyPayload<{ v?: unknown; a?: unknown }>(ctx, SESSION_PURPOSE, token))
+    .filter((p): p is { v: number; a?: unknown } => p !== null && typeof p.v === 'number' && sameAccount(ctx, p));
   if (versions.length === 0) return false;
   const admin = await getAdminAuth(ctx);
   return !!admin && versions.some((p) => p.v === admin.passwordVersion);
@@ -324,7 +347,7 @@ export function assertSameOrigin(ctx: Ctx, req: Request): void {
   if ((req.headers.get(CSRF_HEADER) ?? '').trim().toLowerCase() !== CSRF_HEADER_VALUE) throw denied;
   const source = originOf(req.headers.get('origin')) ?? originOf(req.headers.get('referer'));
   if (!source) throw denied;
-  const trusted = [originOf(ctx.env.publicBaseUrl), originOf(ctx.env.embedBaseUrl ?? null), originOf(req.url)];
+  const trusted = [originOf(ctx.env.publicBaseUrl), originOf(ctx.env.embedBaseUrl ?? null), originOf(ctx.env.platformBaseUrl ?? null), originOf(req.url)];
   if (!trusted.includes(source)) throw denied;
 }
 

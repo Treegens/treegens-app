@@ -36,7 +36,8 @@
  *   DELETE /dev/ics[?name=]
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { runScheduled } from '../cron';
+import { runPlatformScheduled } from '../cron';
+import { defaultCtx } from '../lib/accounts';
 import { manageToken } from '../lib/booking';
 import type { Ctx, KV } from '../lib/ctx';
 import { HttpError, json, readJson, route, type Route } from '../lib/http';
@@ -253,6 +254,12 @@ function parseBusy(value: unknown): DevBusyInterval[] {
   });
 }
 
+/** The remembered free/busy answers of every account (the default one's and each other account's under t/<id>/). */
+async function clearBusyCaches(kv: KV): Promise<void> {
+  await deletePrefix(kv, `${KEYS.cachePrefix}busy-`);
+  for (const key of await kv.list('t/')) if (/^t\/[^/]+\/cache\/busy-/.test(key)) await kv.delete(key);
+}
+
 async function deletePrefix(kv: KV, prefix: string): Promise<number> {
   const keys = await kv.list(prefix);
   for (const key of keys) await kv.delete(key);
@@ -359,13 +366,19 @@ export const routes: Route[] = [
 
   route('POST', '/dev/run-jobs', async ({ ctx }) => {
     assertDev(ctx);
-    return json(await runScheduled(ctx));
+    // Every account, the way the scheduled function does it. The answer keeps the default account's summary
+    // at the top, as before accounts existed, with the others' under `platform`.
+    const platform = await runPlatformScheduled(ctx);
+    const own = (platform.default ?? {}) as Record<string, unknown>;
+    return json({ ...own, platform: { accounts: platform.accounts ?? {}, accountsWaiting: platform.accountsWaiting ?? 0 } });
   }),
 
   // The one-time changes to stored data that only the deploy's scheduled function runs (server/lib/seed.ts).
   // run-jobs above never runs them, so the suites that do not ask for them never see them.
-  route('POST', '/dev/one-time-moves', async ({ ctx }) => {
-    assertDev(ctx);
+  route('POST', '/dev/one-time-moves', async ({ ctx: base }) => {
+    assertDev(base);
+    // Only ever the default account's data.
+    const ctx = defaultCtx(base);
     return json({
       shortLinks: await runShortLinkMove(ctx, { readMarker: true }),
       assistantModel: await runAssistantModelMove(ctx, { readMarker: true }),
@@ -397,7 +410,7 @@ export const routes: Route[] = [
     if (busy.length === 0) await ctx.kv.delete(`${DEV_GOOGLE_BUSY_PREFIX}${email}`);
     else await ctx.kv.setJSON(`${DEV_GOOGLE_BUSY_PREFIX}${email}`, busy);
     // The app remembers free/busy answers for a minute. A test that changes the calendar wants to see it now.
-    if (body.keepCache !== true) await deletePrefix(ctx.kv, `${KEYS.cachePrefix}busy-`);
+    if (body.keepCache !== true) await clearBusyCaches(ctx.kv);
     return json({ email, busy });
   }),
 
@@ -406,7 +419,7 @@ export const routes: Route[] = [
     const only = url.searchParams.get('email');
     if (only) await ctx.kv.delete(`${DEV_GOOGLE_BUSY_PREFIX}${requireEmail(only)}`);
     else await deletePrefix(ctx.kv, DEV_GOOGLE_BUSY_PREFIX);
-    if (url.searchParams.get('keepCache') !== '1') await deletePrefix(ctx.kv, `${KEYS.cachePrefix}busy-`);
+    if (url.searchParams.get('keepCache') !== '1') await clearBusyCaches(ctx.kv);
     return json({ ok: true });
   }),
 
@@ -562,7 +575,7 @@ export const routes: Route[] = [
     if (Array.isArray(body.events)) feed.events = parseBusy(body.events).map((e, i) => ({ start: e.start, end: e.end, summary: String((body.events as { summary?: unknown }[])[i]?.summary ?? 'Busy') }));
     if (typeof body.status === 'number' && Number.isInteger(body.status) && body.status >= 200 && body.status <= 599) feed.status = body.status;
     await ctx.kv.setJSON(`${DEV_ICS_PREFIX}${name}`, feed);
-    if (body.keepCache !== true) await deletePrefix(ctx.kv, `${KEYS.cachePrefix}busy-`);
+    if (body.keepCache !== true) await clearBusyCaches(ctx.kv);
     return json({ name, url: `${DEV_ICS_ORIGIN}/${name}.ics` });
   }),
 

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { MailCheck } from 'lucide-react';
 import { errorMessage, getForgotOptions, requestResetLink } from '../../lib/api';
+import { IS_ACCOUNT } from '../../lib/mount';
 import { Button, Field, Input } from '../../ui';
 import { AuthLayout } from '../components/AuthLayout';
 import { Notice } from '../components/Page';
@@ -58,6 +59,19 @@ export default function Forgot({ onDone, onBack }: { onDone: () => void; onBack:
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // An account on treely.si has no setup code: its password comes back by email only.
+  if (view.step === 'no-email' && IS_ACCOUNT) {
+    return (
+      <AuthLayout eyebrow="Forgot your password" title="Email is not working right now" description="We cannot send you a link at the moment.">
+        <div className="adm-auth__fields">
+          <Notice tone="warning">Please try again in a little while.</Notice>
+          <Button variant="link" onClick={onBack}>
+            Back to sign in
+          </Button>
+        </div>
+      </AuthLayout>
+    );
+  }
   if (view.step === 'no-email') {
     return (
       <Setup
@@ -75,7 +89,7 @@ export default function Forgot({ onDone, onBack }: { onDone: () => void; onBack:
   if (view.step === 'code') return <Setup mode="reset" onDone={onDone} onBack={onBack} />;
 
   const busy = view.step === 'checking' || view.step === 'sending';
-  const useCode = (
+  const useCode = IS_ACCOUNT ? null : (
     <Button variant="link" onClick={() => setView({ step: 'code' })} disabled={busy}>
       Can't get the email? Use a setup code instead
     </Button>

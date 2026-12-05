@@ -6,6 +6,7 @@ import type { BrandId, LocationConfig, LocationType } from '../../../../shared/t
 import { assetUrl } from '../../../lib/api';
 import { Button, ColorInput, Field, IconButton, Input, Select, Textarea, cx } from '../../../ui';
 import { brandIdOf, shortLinkOf } from '../../brands';
+import { IS_ACCOUNT } from '../../../lib/mount';
 import { brandOptions } from '../BrandBits';
 import { LOCATION_LABEL, displayUrl, slugify } from '../../format';
 import { useAdmin } from '../../state';
@@ -155,6 +156,9 @@ export function BasicsTab({ draft, update, errors, isNew, slugTouched, onSlugTou
         ) : null}
       </Section>
 
+      {/* Brands (Eco Champions) are Jimi's own; another account's meetings always show that account's own look. */}
+      {IS_ACCOUNT ? null : (
+        <>
       <Section title="Look" description="Whose name, logo and colours this meeting shows.">
         <div className="ab-look">
           <Field label="Brand" error={errors.brandId}>
@@ -186,6 +190,8 @@ export function BasicsTab({ draft, update, errors, isNew, slugTouched, onSlugTou
           ) : null}
         </div>
       </Section>
+        </>
+      )}
 
       <Section title="Length" description="Offer one length, or several and let people choose.">
         <FieldGroup label="Lengths on offer" error={errorFor(errors, 'durations')}>

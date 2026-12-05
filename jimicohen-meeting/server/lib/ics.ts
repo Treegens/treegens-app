@@ -205,7 +205,7 @@ export function buildBookingIcs(p: {
  * same compose link on Microsoft 365, for work and school calendars, which outlook.live.com sends to
  * a personal sign-in page instead.
  */
-export function calendarLinks(p: { booking: Booking; hosts: Host[]; baseUrl: string; manageToken: string; brandLine?: string | null }): {
+export function calendarLinks(p: { booking: Booking; hosts: Host[]; baseUrl: string; manageToken: string; brandLine?: string | null; apiBaseUrl?: string }): {
   google: string;
   outlook: string;
   office365: string;
@@ -244,6 +244,6 @@ export function calendarLinks(p: { booking: Booking; hosts: Host[]; baseUrl: str
     google: `https://calendar.google.com/calendar/render?${query(google)}`,
     outlook: `https://outlook.live.com/calendar/0/action/compose?${query(outlook)}`,
     office365: `https://outlook.office.com/calendar/0/action/compose?${query(outlook)}`,
-    ics: `${base}/api/public/bookings/${id}/ics?t=${token}`,
+    ics: `${(p.apiBaseUrl ?? `${base}/api`).replace(/\/+$/, '')}/public/bookings/${id}/ics?t=${token}`,
   };
 }

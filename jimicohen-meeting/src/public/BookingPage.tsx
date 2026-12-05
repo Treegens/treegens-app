@@ -28,6 +28,7 @@ type State =
   | { status: 'ready'; data: PublicEventResponse }
   | { status: 'closed'; site: PublicSite }
   | { status: 'missing'; message: string }
+  | { status: 'account_closed'; message: string }
   | { status: 'error'; offline: boolean; message: string };
 
 /** The page a closed short link shows: in its brand's words, or in the owner's look with the way to the other meetings. */
@@ -75,7 +76,8 @@ export default function BookingPage({ shortName }: { shortName?: ShortName } = {
     setState({ status: 'loading' });
     const failed = (e: unknown) => {
       if (controller.signal.aborted) return;
-      if (isApiFailure(e) && e.status === 404) setState({ status: 'missing', message: e.message });
+      if (isApiFailure(e) && e.status === 403 && e.code === 'account_closed') setState({ status: 'account_closed', message: e.message });
+      else if (isApiFailure(e) && e.status === 404) setState({ status: 'missing', message: e.message });
       else setState({ status: 'error', offline: isApiFailure(e) && e.isNetwork, message: isApiFailure(e) ? e.message : '' });
     };
     if (shortName) {
@@ -117,6 +119,8 @@ export default function BookingPage({ shortName }: { shortName?: ShortName } = {
       <PublicPage embed={embed} boot={boot}>
         {state.status === 'loading' ? (
           <WidgetSkeleton />
+        ) : state.status === 'account_closed' ? (
+          <PageMessage kind="missing" title={/not open yet/.test(state.message) ? 'This booking page is not open yet' : 'This booking page is closed'} description={state.message} embed={embed} />
         ) : state.status === 'missing' ? (
           <PageMessage
             kind="missing"

@@ -557,6 +557,8 @@ export interface PublicEventType {
 }
 
 export interface PublicSite {
+  /** set when the account's pages are closed (sign-up not finished, no plan, switched off): eventTypes is empty then */
+  closed?: { reason: string; message: string };
   profile: { name: string; headline: string; welcome: string; avatarUrl: string | null; links: { label: string; url: string }[] };
   theme: Theme;
   /** resolved asset URLs for theme images */
@@ -803,6 +805,10 @@ export interface GoogleAccountRemoved {
 
 export interface IntegrationsStatus {
   baseUrl: string;
+  /** the account's API address for webhooks (Twilio): https://jimicohen.com/meeting/api, https://treely.si/meeting/api/a/<slug> */
+  apiBaseUrl?: string;
+  /** what the platform lends an account other than the default one: its Google app and its email */
+  platform?: { google: boolean; email: boolean };
   google: { configured: boolean; clientIdMasked?: string; redirectUri: string; ownerConnected: boolean; ownerEmail?: string };
   twilio: {
     /** texts can be sent: credentials plus a number or a Messaging Service */
@@ -907,6 +913,8 @@ export interface SharedHoursCheck {
 
 /** GET /admin/bootstrap — everything the dashboard needs on load */
 export interface AdminBootstrap {
+  /** which account this dashboard is; the default account is Jimi's */
+  account?: { slug: string; isDefault: boolean };
   site: SiteSettings;
   hosts: AdminHost[];
   eventTypes: EventType[];
@@ -945,4 +953,81 @@ export interface HostSelfResponse {
   theme: Theme;
   googleConfigured: boolean;
   calendars: GoogleCalendarListItem[] | null;
+}
+
+// ───────────────────────── accounts and plans (treely.si) ─────────────────────────
+
+export type AccountPlan = 'free_code' | 'active' | 'past_due' | 'canceled' | 'pending';
+
+/** GET /account/plan: the plan of the account whose dashboard this is. */
+export interface PublicPlan {
+  isDefault: boolean;
+  slug: string;
+  plan: AccountPlan;
+  /** whether the public pages are open */
+  open: boolean;
+  closedReason?: 'unverified' | 'pending' | 'past_due' | 'canceled' | 'off';
+  verified: boolean;
+  email?: string;
+  /** trees pledged so far */
+  trees: number;
+  treesPerMonth: number;
+  priceCents: number;
+  /** the platform has its Stripe keys, so a plan can be started */
+  billingReady: boolean;
+  /** a Stripe customer exists, so "Manage billing" can open the portal */
+  hasBilling: boolean;
+  graceEndsAt?: string;
+  disabled?: boolean;
+}
+
+/** GET /platform/info: what treely.si shows before anyone signs in. */
+export interface PlatformInfo {
+  name: string;
+  signupsOpen: boolean;
+  /** the platform can email (needed to prove the address at sign-up) */
+  canEmail: boolean;
+  codeEnabled: boolean;
+  priceCents: number;
+  treesPerMonth: number;
+  trees: { total: number; thisMonth: number; payingAccounts: number };
+}
+
+export interface SignupRequest {
+  name: string;
+  email: string;
+  password: string;
+  slug: string;
+  code?: string;
+  timezone?: string;
+}
+
+export interface SignupResponse {
+  slug: string;
+  plan: AccountPlan;
+  /** where to go next: the account's dashboard */
+  dashboardUrl: string;
+}
+
+/** GET /platform/admin: the Platform page of the default account's dashboard. Keys are never sent back. */
+export interface PlatformSettingsView {
+  freeCode: { enabled: boolean; code: string };
+  signupsOpen: boolean;
+  stripe: { secretKeySet: boolean; secretKeyHint: string; webhookSecretSet: boolean; priceId: string; testMode: boolean };
+  /** the address to give Stripe for the webhook endpoint */
+  webhookUrl: string;
+  webhookEvents: string[];
+}
+
+export interface PlatformAccountRow {
+  id: string;
+  name: string;
+  slug: string;
+  email: string;
+  plan: AccountPlan;
+  createdAt: string;
+  trees: number;
+  verified: boolean;
+  disabled: boolean;
+  url: string;
 }

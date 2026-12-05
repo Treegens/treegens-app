@@ -13,7 +13,9 @@ import {
   ChevronsUpDown,
   CloudOff,
   Clock,
+  CreditCard,
   ExternalLink,
+  Earth,
   House,
   LogOut,
   Menu as MenuIcon,
@@ -29,7 +31,9 @@ import type { LucideIcon } from 'lucide-react';
 import { NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import type { AuthState } from '../../shared/types';
 import { ApiFailure, errorMessage, getAuthState, logout, reportDeviceZone, setUnauthorizedHandler } from '../lib/api';
+import { IS_ACCOUNT } from '../lib/mount';
 import { storageGet, storageSet } from '../lib/storage';
+import { PlanBanner } from './components/PlanBanner';
 import { AdminScope } from '../lib/theme';
 import { detectZone, zoneLabel } from '../lib/tz';
 import { Avatar, Button, ButtonLink, Drawer, EmptyState, LoadingBlock, Menu, Skeleton, cx, useLatest, useToast } from '../ui';
@@ -42,6 +46,7 @@ import ResetPassword from './pages/ResetPassword';
 import Setup from './pages/Setup';
 import { AdminProvider, useAdmin } from './state';
 import '../styles/admin.css';
+import '../styles/adminplatform.css';
 
 const EventTypes = lazy(() => import('./pages/EventTypes'));
 const EventTypeEditor = lazy(() => import('./pages/EventTypeEditor'));
@@ -51,6 +56,8 @@ const Team = lazy(() => import('./pages/Team'));
 const Design = lazy(() => import('./pages/Design'));
 const Integrations = lazy(() => import('./pages/Integrations'));
 const Settings = lazy(() => import('./pages/Settings'));
+const Plan = lazy(() => import('./pages/Plan'));
+const Platform = lazy(() => import('./pages/Platform'));
 
 interface NavItem {
   to: string;
@@ -75,7 +82,14 @@ const SETUP_NAV: NavItem[] = [
   { to: '/admin/settings', label: 'Settings', icon: SettingsIcon },
 ];
 
-const ALL_NAV = [...PRIMARY_NAV, ...SETUP_NAV];
+/**
+ * One more item under "Set up": an account's plan on its own dashboard (treely.si/<name>/admin), or the
+ * Platform page (every account, Stripe, the free code) on Jimi's.
+ */
+const EXTRA_NAV: NavItem = IS_ACCOUNT ? { to: '/admin/plan', label: 'Plan', icon: CreditCard } : { to: '/admin/platform', label: 'Platform', icon: Earth };
+const SETUP_NAV_ALL: NavItem[] = [...SETUP_NAV, EXTRA_NAV];
+
+const ALL_NAV = [...PRIMARY_NAV, ...SETUP_NAV_ALL];
 
 function currentNav(pathname: string): NavItem | undefined {
   const path = pathname.replace(/\/+$/, '') || '/admin';
@@ -120,10 +134,19 @@ export default function AdminApp() {
     }),
     [scheme],
   );
+  // An account's dashboard is served without the frame-forbidding header Jimi's has (netlify.toml covers
+  // /meeting/admin only), so it refuses to show inside another page itself.
+  const framed = IS_ACCOUNT && typeof window !== 'undefined' && window.top !== window.self;
   return (
     <SchemeContext.Provider value={value}>
       <AdminScope colorScheme={scheme}>
-        <AuthGate />
+        {framed ? (
+          <div className="adm-center">
+            <EmptyState as="h2" title="Open your dashboard in its own tab" description="For your safety, it cannot be shown inside another page." />
+          </div>
+        ) : (
+          <AuthGate />
+        )}
       </AdminScope>
     </SchemeContext.Provider>
   );
@@ -292,7 +315,7 @@ function ShellFrame({ onSignedOut }: { onSignedOut: () => void }) {
     [data.publicUrl, navigate, signOut, scheme, setScheme],
   );
 
-  const moreActive = SETUP_NAV.some((n) => n === active);
+  const moreActive = SETUP_NAV_ALL.some((n) => n === active);
 
   return (
     <div className="adm-shell">
@@ -319,7 +342,7 @@ function ShellFrame({ onSignedOut }: { onSignedOut: () => void }) {
             Set up
           </p>
           <ul role="list" aria-labelledby="adm-nav-setup">
-            {SETUP_NAV.map((item) => (
+            {SETUP_NAV_ALL.map((item) => (
               <SideLink key={item.to} item={item} />
             ))}
           </ul>
@@ -367,6 +390,7 @@ function ShellFrame({ onSignedOut }: { onSignedOut: () => void }) {
       </header>
 
       <main className="adm-main" id="adm-main" tabIndex={-1}>
+        {IS_ACCOUNT ? <PlanBanner /> : null}
         <RouteBoundary resetKey={location.pathname}>
           <Suspense fallback={<LoadingBlock label="Loading" minHeight="50vh" />}>
             <Routes>
@@ -379,6 +403,7 @@ function ShellFrame({ onSignedOut }: { onSignedOut: () => void }) {
               <Route path="design" element={<Design />} />
               <Route path="integrations" element={<Integrations />} />
               <Route path="settings" element={<Settings />} />
+              {IS_ACCOUNT ? <Route path="plan" element={<Plan />} /> : <Route path="platform" element={<Platform />} />}
               <Route path="*" element={<AdminNotFound />} />
             </Routes>
           </Suspense>
@@ -400,7 +425,7 @@ function ShellFrame({ onSignedOut }: { onSignedOut: () => void }) {
 
       <Drawer open={moreOpen} onClose={() => setMoreOpen(false)} side="bottom" title="More" className="adm-more">
         <ul role="list" className="adm-more__list">
-          {SETUP_NAV.map((item) => (
+          {SETUP_NAV_ALL.map((item) => (
             <li key={item.to}>
               <NavLink to={item.to} className={({ isActive }) => cx('adm-more__item', isActive && 'is-active')} onClick={() => setMoreOpen(false)}>
                 <item.icon size={19} aria-hidden="true" />

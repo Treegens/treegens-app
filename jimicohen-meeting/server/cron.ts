@@ -9,6 +9,7 @@ import { alertCalendarTrouble, reconcileBookings, registerBookingJobHandlers } f
 import { getHostBusy, syncHostTimezone, type BusyProblem } from './lib/busy';
 import { accountsOf } from './lib/googleAccounts';
 import { remindEndingConnections } from './lib/googleExpiry';
+import { accountCtx, defaultCtx, KEYS as ACCOUNT_KEYS, listAccounts, type Account } from './lib/accounts';
 import type { Ctx } from './lib/ctx';
 import { runDueJobs } from './lib/jobs';
 import { KEYS, PRUNE_BUDGET_MS, PRUNE_LIMIT_PER_PREFIX, cacheGet, cacheSet, listHosts, pruneEphemeral } from './lib/repo';
@@ -205,6 +206,10 @@ export interface ScheduledRunOptions {
    * function of the deploy (netlify/functions/cron.mts), never by the dev server's timer or POST /dev/run-jobs.
    */
   oneTimeMoves?: boolean;
+  /** when this run must be done (epoch ms); default 25 s after it starts */
+  deadlineMs?: number;
+  /** the most time the due jobs get (default 20 s, 8 s on a run with housekeeping) */
+  jobsBudgetMs?: number;
 }
 
 /** How long the one-time setup is waited for before the run carries on (it then finishes in the background). */
@@ -233,7 +238,9 @@ export async function runScheduled(ctx: Ctx, opts?: ScheduledRunOptions): Promis
   const unreadable = !!lastRun && typeof lastRun === 'object' && 'error' in lastRun;
   const due = !unreadable && lastRun === null;
 
-  summary.jobs = await step(ctx, 'running the due jobs', () => runDueJobs(ctx, { budgetMs: due ? JOBS_BUDGET_WITH_HOUSEKEEPING_MS : JOBS_BUDGET_MS }));
+  const deadlineMs = typeof opts?.deadlineMs === 'number' && Number.isFinite(opts.deadlineMs) ? opts.deadlineMs : startedMs + RUN_DEADLINE_MS;
+  const jobsBudget = Math.min(due ? JOBS_BUDGET_WITH_HOUSEKEEPING_MS : JOBS_BUDGET_MS, opts?.jobsBudgetMs ?? Infinity, Math.max(0, deadlineMs - startedMs));
+  summary.jobs = await step(ctx, 'running the due jobs', () => runDueJobs(ctx, { budgetMs: jobsBudget }));
 
   if (!due) {
     summary.housekeeping = unreadable ? 'skipped' : 'not_due';
@@ -247,9 +254,60 @@ export async function runScheduled(ctx: Ctx, opts?: ScheduledRunOptions): Promis
       summary.housekeeping = 'skipped';
     } else {
       const wait = typeof opts?.stepWaitMs === 'number' && opts.stepWaitMs >= 0 ? opts.stepWaitMs : null;
-      summary.housekeeping = await housekeeping(ctx, { network: wait ?? NETWORK_STEP_MS, reconcile: wait ?? RECONCILE_STEP_MS }, startedMs + RUN_DEADLINE_MS);
+      summary.housekeeping = await housekeeping(ctx, { network: wait ?? NETWORK_STEP_MS, reconcile: wait ?? RECONCILE_STEP_MS }, deadlineMs);
     }
   }
-  summary.rateLimits = await pruneRateLimits(ctx, startedMs + RUN_DEADLINE_MS);
+  summary.rateLimits = await pruneRateLimits(ctx, deadlineMs);
+  return summary;
+}
+
+/** Of the run's time, how much the default account may use while other accounts are waiting their turn. */
+const DEFAULT_SHARE_MS = 12_000;
+const DEFAULT_JOBS_WITH_OTHERS_MS = 8_000;
+/** No account's turn is started with less time than this left, and none gets more than the second. */
+const MIN_TURN_MS = 1_500;
+const MAX_TURN_MS = 6_000;
+
+/**
+ * The scheduled run for every account: the default account (Jimi's) first, then the others in turns. The
+ * accounts the run did not get to come first next time: a stored cursor names where to go on, so no
+ * account waits behind the others for long. Switched off accounts are skipped. Only the default account
+ * gets the one-time moves. Never throws.
+ */
+export async function runPlatformScheduled(base: Ctx, opts?: ScheduledRunOptions): Promise<Record<string, unknown>> {
+  const startedMs = base.now().getTime();
+  const deadlineMs = startedMs + RUN_DEADLINE_MS;
+  const listed = await step(base, 'listing the accounts', () => listAccounts(base));
+  const others = Array.isArray(listed) ? listed.filter((a) => !a.disabledAt) : [];
+  const summary: Record<string, unknown> = { at: base.now().toISOString() };
+
+  summary.default = await runScheduled(defaultCtx(base), {
+    ...opts,
+    ...(others.length > 0 ? { deadlineMs: startedMs + DEFAULT_SHARE_MS, jobsBudgetMs: DEFAULT_JOBS_WITH_OTHERS_MS } : {}),
+  });
+  if (others.length === 0) return summary;
+
+  // Round robin: start with the account after the one the last run ended on.
+  const cursor = await step(base, 'reading the turn', () => base.kv.getJSON<{ next?: string }>(ACCOUNT_KEYS.cronCursor));
+  const nextId = cursor && typeof cursor === 'object' && 'next' in cursor ? cursor.next : undefined;
+  const from = Math.max(0, others.findIndex((a) => a.id === nextId));
+  const order: Account[] = [...others.slice(from), ...others.slice(0, from)];
+  const turns: Record<string, unknown> = {};
+  let done = 0;
+  for (const account of order) {
+    const left = deadlineMs - base.now().getTime();
+    if (left < MIN_TURN_MS) break;
+    const share = Math.max(MIN_TURN_MS, Math.min(MAX_TURN_MS, Math.floor(left / (order.length - done))));
+    const turn = await step(base, `the run of account ${account.slug}`, async () => {
+      const ctx = await accountCtx(base, account);
+      return runScheduled(ctx, { deadlineMs: base.now().getTime() + share, jobsBudgetMs: Math.floor(share / 2), stepWaitMs: Math.floor(share / 3) });
+    });
+    turns[account.slug] = turn;
+    done++;
+  }
+  summary.accounts = turns;
+  summary.accountsWaiting = order.length - done;
+  const next = order[done % order.length];
+  await step(base, 'saving the turn', () => base.kv.setJSON(ACCOUNT_KEYS.cronCursor, { next: next.id, at: base.now().toISOString() }));
   return summary;
 }

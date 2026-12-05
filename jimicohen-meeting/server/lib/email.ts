@@ -5,7 +5,7 @@
 import { ensureContrast, normalizeHex, readableOn } from '../../shared/theme';
 import type { Host, HostGoogle, Secrets, SendResult, SiteSettings } from '../../shared/types';
 import { sha256Hex } from './crypto';
-import type { Ctx } from './ctx';
+import { isDefaultAccount, type Ctx } from './ctx';
 import { gmailSendRaw } from './google';
 import { mainOf } from './googleAccounts';
 import { getSecrets, getSite, listHosts } from './repo';
@@ -54,17 +54,22 @@ interface EmailSetup {
   provider: EmailProvider;
   /** a Resend key and a from address exist, whatever the provider setting says */
   resendReady: boolean;
+  /** the address Resend sends from: the site's own, or for an account on the platform, the platform's verified sender */
+  fromEmail: string;
 }
 
 async function loadEmailSetup(ctx: Ctx): Promise<EmailSetup> {
   const [site, secrets, hosts] = await Promise.all([getSite(ctx), getSecrets(ctx), listHosts(ctx)]);
   const owner = hosts.find((h) => h.id === site.ownerHostId) ?? hosts.find((h) => h.role === 'owner') ?? null;
-  const resendReady = !!secrets.resend?.apiKey && isEmail(site.email?.fromEmail);
-  const provider = pickEmailProvider(site.email?.provider ?? 'auto', {
-    resend: resendReady,
-    gmail: !!owner?.google?.gmailSend && isEmail(owner.google.email),
-  });
-  return { site, secrets, owner, provider, resendReady };
+  // An account on the platform sends through the platform's Resend, from the platform's verified sender, with
+  // its own name as the sender name and its owner as the reply-to (sendEmail). Its own Gmail wins when connected.
+  const platform = !isDefaultAccount(ctx);
+  const fromEmail = platform ? (ctx.env.platformFromEmail ?? '') : (site.email?.fromEmail ?? '');
+  const resendReady = !!secrets.resend?.apiKey && isEmail(fromEmail);
+  const gmail = !!owner?.google?.gmailSend && isEmail(owner.google.email);
+  const setting = site.email?.provider ?? 'auto';
+  const provider = platform && setting === 'auto' && gmail ? 'gmail' : pickEmailProvider(setting, { resend: resendReady, gmail });
+  return { site, secrets, owner, provider, resendReady, fromEmail: fromEmail.trim() };
 }
 
 export async function resolveEmailProvider(ctx: Ctx): Promise<EmailProvider> {
@@ -370,7 +375,7 @@ export async function sendEmail(
   };
 
   if (provider === 'resend') {
-    const from = displayAddress(fromName, site.email.fromEmail.trim());
+    const from = displayAddress(fromName, setup.fromEmail);
     const sent = await sendWithResend(ctx, secrets.resend!.apiKey, 'resend', msg, { to, subject, from, replyTo });
     // An owner alert tries Resend first because Gmail may be the very thing that broke. When Resend
     // fails instead (a domain that was never verified, a revoked key), the Gmail chosen in the settings
@@ -386,7 +391,7 @@ export async function sendEmail(
     // Local development and end-to-end tests: nothing is configured, so hand the message to the
     // in-process mock (ctx.fetch) in Resend's shape. It lands in the dev outbox. Email that was
     // switched off on purpose stays off here too.
-    const fromEmail = cleanAddress(site.email?.fromEmail) ?? 'meetings@example.test';
+    const fromEmail = cleanAddress(setup.fromEmail) ?? cleanAddress(site.email?.fromEmail) ?? 'meetings@example.test';
     return sendWithResend(ctx, 'mock', 'mock', msg, { to, subject, from: displayAddress(fromName, fromEmail), replyTo });
   }
 

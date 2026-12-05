@@ -14,7 +14,8 @@ import { BUILTIN_BRANDS, brandOf, isBrandId } from '../../../shared/brands';
 import { resolveTheme } from '../../../shared/theme';
 import type { ThemeAssets } from '../../../shared/theme';
 import type { BrandId, Theme } from '../../../shared/types';
-import { APP_BASE, assetUrl, errorMessage, saveSite, updateBrand } from '../../lib/api';
+import { STATIC_BASE, assetUrl, errorMessage, saveSite, updateBrand } from '../../lib/api';
+import { IS_ACCOUNT } from '../../lib/mount';
 import type { BookingWidgetStep } from '../../public/BookingWidget';
 import { Button, Field, IconButton, Input, SegmentedControl, Select, cx, useMediaQuery, useToast } from '../../ui';
 import { BRAND_CHOICES, shortLinkOf, shortLinkRows } from '../brands';
@@ -73,7 +74,7 @@ function DesignEditor({ brand, onSwitch }: { brand: BrandId | null; onSwitch: (n
   latest.current = data;
 
   const brandInfo = brand ? BUILTIN_BRANDS[brand] : null;
-  const builtinLogo = brandInfo ? `${APP_BASE}/${brandInfo.art.logo}` : null;
+  const builtinLogo = brandInfo ? `${STATIC_BASE}/${brandInfo.art.logo}` : null;
   const storedBrand = brand ? (data.site.brands ?? []).find((b) => b.id === brand) : undefined;
   const savedSender = storedBrand?.emailFromName ?? '';
   const [sender, setSender] = useState(savedSender);
@@ -277,7 +278,7 @@ function DesignEditor({ brand, onSwitch }: { brand: BrandId | null; onSwitch: (n
 
       <div className="dx-body">
         <div className="dx-side" hidden={narrow && pane !== 'edit'}>
-          <LookFor brand={brand} onSwitch={(next) => guard.confirmLeave(() => onSwitch(next))} />
+          {IS_ACCOUNT ? null : <LookFor brand={brand} onSwitch={(next) => guard.confirmLeave(() => onSwitch(next))} />}
           {brand ? <BrandDetails brand={brand} sender={sender} onSender={setSender} /> : null}
           <ThemeControls
             logoFallback={brandInfo && builtinLogo ? { url: builtinLogo, label: `The ${brandInfo.name} logo is built in.`, restoreLabel: 'Use the built-in logo' } : undefined}

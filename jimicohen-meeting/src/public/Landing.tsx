@@ -17,7 +17,12 @@ import { PublicFooter } from './components/PublicFooter';
 import { isEmbedSearch, withEmbed } from './lib/embed';
 import { firstName, isWebUrl, joinNames, paragraphs } from './lib/text';
 
-type State = { status: 'loading' } | { status: 'ready'; site: PublicSite } | { status: 'error'; offline: boolean };
+type State = { status: 'loading' } | { status: 'ready'; site: PublicSite } | { status: 'error'; offline: boolean } | { status: 'missing' };
+
+/** The heading of a closed account's page (treely.si/<name>): not open yet, or closed. */
+export function closedTitle(closed: { reason: string }): string {
+  return closed.reason === 'unverified' || closed.reason === 'pending' ? 'This booking page is not open yet' : 'This booking page is closed';
+}
 
 function durationsLabel(durations: number[]): string {
   if (durations.length <= 1) return formatDuration(durations[0] ?? 30);
@@ -178,19 +183,32 @@ export default function Landing() {
     getPublicSite({ signal: controller.signal }).then(
       (site) => setState({ status: 'ready', site }),
       (e: unknown) => {
-        if (!controller.signal.aborted) setState({ status: 'error', offline: isApiFailure(e) && e.isNetwork });
+        if (controller.signal.aborted) return;
+        // treely.si/<name> where nobody has that name.
+        if (isApiFailure(e) && e.status === 404) setState({ status: 'missing' });
+        else setState({ status: 'error', offline: isApiFailure(e) && e.isNetwork });
       },
     );
     return () => controller.abort();
   }, [attempt]);
 
   const site = state.status === 'ready' ? state.site : null;
-  useDocumentTitle(site ? site.profile.headline || `Book time with ${site.profile.name}` : null);
+  useDocumentTitle(site?.closed ? closedTitle(site.closed) : site ? site.profile.headline || `Book time with ${site.profile.name}` : state.status === 'missing' ? 'Not found' : null);
+
+  if (site?.closed) {
+    return (
+      <PublicPage theme={site.theme} assets={site.themeAssets} embed={embed}>
+        <PageMessage kind="missing" title={closedTitle(site.closed)} description={site.closed.message} embed={embed} />
+      </PublicPage>
+    );
+  }
 
   if (!site) {
     return (
       <PublicPage embed={embed}>
-        {state.status === 'error' ? (
+        {state.status === 'missing' ? (
+          <PageMessage kind="missing" title="There is no booking page here" description="Check the address you were given." embed={embed} />
+        ) : state.status === 'error' ? (
           <PageMessage
             kind={state.offline ? 'offline' : 'error'}
             title={state.offline ? 'You seem to be offline' : 'This page did not load'}

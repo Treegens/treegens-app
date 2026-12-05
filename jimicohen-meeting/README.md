@@ -213,6 +213,93 @@ All of this is done in the dashboard under **Integrations**, which has step-by-s
   old permanent link), it shows and sends Eco Champions bookings in Jimi's look, and its site saves can race the
   current ones. Delete older deploys after this release, and never roll back past it.
 
+## Accounts for everyone (treely.si)
+
+Anyone can sign up at **https://treely.si/signup** and get booking pages of their own at `treely.si/<name>`. With the
+code **TREEGEN** (any capitals) the page is free for good. Otherwise the plan is **$9 a month, which plants 90 trees
+every month**, paid through Stripe. Jimi plants the trees through Treegens himself; the app only counts the pledge.
+
+### How it is put together
+
+| What | Where |
+| --- | --- |
+| The registry | `server/lib/accounts.ts`. In the root of the store: `accounts/<id>`, `slugs/<name>` and `emails/<sha256 of the lower case email>` point at an account, `platform/settings` (the free code, sign-ups on or off), `platform/secrets` (the Stripe keys, sealed), `stripe-customers/<id>` and `stripe-events/<id>`. |
+| An account's own data | Everything under `t/<id>/` (`site`, `hosts`, `bookings/...`, exactly the keys of one site). The existing modules run unchanged per account through `prefixKV` (`server/lib/store.ts`), which can only ever name keys under that prefix. |
+| Jimi's account | The default account: id `default`, name `jimi`, its data where it always was, unprefixed. Nothing moved. Its view of the store (`guardKV`) cannot read, write or list the registry or anyone's `t/` keys. |
+| Which account a request is for | `server/api.ts`. The app sends `X-Meeting-Account: <name>` with every API call from an account's pages. No header means Jimi's account (jimicohen.com/meeting, /meet, /pod). Addresses that cannot carry a header (images, the calendar file, the CSV export, Google's connect page, Twilio's webhooks) name the account in the path: `/meeting/api/a/<name>/...`. Twilio's webhooks never go by a header, Google's callback goes by its signed state (it starts with `<name>~`), Stripe's events by Stripe's own data. An unknown name answers 404. |
+| Per account | Links in emails, texts and invitations are built from `https://treely.si/<name>`. Keys for signing and sealing are derived per account (`server/lib/crypto.ts`), so a session, a manage link or a sealed key of one account is worthless for another. Each account has its own session cookie (`mtg_session_<id>`), so one browser can be signed in to several. |
+| The front end | One app. `/` is the platform's front page (with the trees pledged this month), `/signup`, `/signup/verify`, `/login`, and `/<name>/...` an account's pages, dashboard (`/<name>/admin`) and co-host links. `src/lib/mount.ts` reads which one from the address. The app's files stay under `/meeting/`. |
+| Netlify | The last rule of `netlify.toml` serves the app's page for any other address (not forced, so files, the short pages and the API win), and `https://treely.si/` gets the front page. The alias rules for `/jimi` and `/ecochampions` stay in the generated `_redirects`. Pages outside `/meeting` get the same Content Security Policy from a meta tag in `index.html`; an account's dashboard refuses to show inside a frame itself. |
+| Scheduled work | `runPlatformScheduled` (`server/cron.ts`): Jimi's account first (with the one-time moves, his alone), then the other accounts in turns within the same 25 seconds. A stored cursor (`platform/cron-cursor`) makes the accounts a run did not reach go first next time. Switched off accounts are skipped. |
+
+**Signing up** asks for a name, an email, a password, the page's name (3 to 30 lower case letters, numbers and
+hyphens, checked live; reserved names such as `meeting`, `meet`, `pod`, `jimi`, `ecochampions`, `admin`, `api`,
+`signup`, `login` and the site's own folders can never be taken) and an optional code. The account starts from the
+same starter data Jimi's did, with the owner's name, email and the device's time zone. The browser is signed in at
+once, and a link goes to the email; the account's public pages open only after that link is opened (it works once,
+for 48 hours, and only a keyed hash of it is stored). Sign-ups are limited to 5 an hour per visitor and 100 an hour
+in all. When the platform cannot send email (no Resend key and no Gmail on Jimi's account) the page says that sign-ups
+open soon, and nothing is created.
+
+**Plans.** `free_code`, `pending` (signed up, not paid yet), `active`, `past_due` and `canceled`. A paid month
+(Stripe's `invoice.paid`) adds 90 trees to the account and to the total on the front page. A failed payment keeps the
+pages open for 7 days. A `pending` or `canceled` plan, a payment more than 7 days late, an unconfirmed email or an
+account switched off closes the public pages with a plain sentence; the dashboard stays open so the owner can put it
+right (its Plan page has "Start my plan" and "Manage billing"). Jimi's account is never billed.
+
+**Email for accounts** goes out through Jimi's Resend, from his verified sender address, with the account owner's
+name as the sender name and their email as the reply-to, unless the account connects its own Gmail. The accounts also
+use Jimi's Google app (one OAuth client for everyone). Twilio and Anthropic keys are each account's own: the
+environment's keys are never lent to an account.
+
+### The Platform page
+
+Only on Jimi's dashboard: **Platform**, at `https://jimicohen.com/meeting/admin/platform`. It holds the Stripe secret
+key, the webhook signing secret and an optional price id (stored encrypted like the other keys, never shown again),
+the free code (on or off, and its text), whether sign-ups are open, the trees pledged, and every account (name,
+address, email, plan, created, trees) with **Switch off** and **Switch on**. It also shows the webhook address to
+give Stripe.
+
+### Setting up Stripe (Jimi)
+
+1. Create a Stripe account. Start in test mode if you like (keys `sk_test_...`), then repeat with live keys.
+2. The price: either do nothing (plans are then $9.00 USD a month, made by the app), or create a product with a
+   recurring monthly price of $9 and copy its price id (`price_...`).
+3. In Stripe, Developers, Webhooks, **Add endpoint**:
+   `https://jimicohen-meeting.netlify.app/meeting/api/stripe/webhook`
+   (the app's own address, which works whatever the domains do; the Platform page shows it too), with these five
+   events: `checkout.session.completed`, `customer.subscription.updated`, `customer.subscription.deleted`,
+   `invoice.paid`, `invoice.payment_failed`. Copy its signing secret (`whsec_...`).
+4. In Stripe, Settings, Billing, **Customer portal**: switch it on, and allow updating the card and cancelling.
+5. On the Platform page, paste the secret key, the signing secret and (if you made one) the price id, and save.
+   Never put them in chat or in this repository. `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` and `STRIPE_PRICE_ID`
+   in the environment would win over the page, but are not needed.
+
+### Google for accounts
+
+- Add a second redirect URI to the Google OAuth client: `https://treely.si/meeting/api/google/callback`. Every account
+  comes back there (the account is in the state), next to Jimi's own `https://jimicohen.com/meeting/api/google/callback`.
+- **Before strangers connect calendars, Google must verify the consent screen** (Google Auth Platform, Verification
+  centre). Until then everyone sees "Google hasn't verified this app", and the app can be used by at most 100 Google
+  accounts in all, every connected account counting, Jimi's and his co-hosts' included.
+- **Gmail sending is a restricted scope**: allowing it for strangers needs Google's security assessment. Accounts
+  should rely on the platform's email (above), which needs nothing from them.
+
+### Environment
+
+| Name | Purpose |
+| --- | --- |
+| `PLATFORM_BASE_URL` | Where accounts' pages live. Default `https://treely.si`. |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_ID` | Optional; normally pasted on the Platform page. |
+
+### Locally
+
+The dev server plays treely.si on its own address: `http://localhost:8788/` is the front page and
+`http://localhost:8788/<name>` an account. Stripe is a local stand-in: Checkout and the customer portal are pages of
+the dev server (`/__stripe/checkout/<id>`, `/__stripe/portal/<id>`), and paying or cancelling there posts the events
+Stripe would send, signed with the webhook secret saved on the Platform page, to the real webhook route.
+`POST /__stripe/renew { "customer": "cus_...", "failed": false }` plays a month going by.
+
 ## Working on it locally
 
 ```bash

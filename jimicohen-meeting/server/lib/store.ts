@@ -429,6 +429,79 @@ export function blobsKV(storeName = 'meeting', storeFactory?: () => BlobStoreLik
   };
 }
 
+// ───────────────────────── accounts: prefixed and guarded views ─────────────────────────
+
+/**
+ * Key prefixes that belong to the platform, not to the default account: the account registry, every other
+ * account's data (`t/<id>/`), the platform's own settings and the Stripe records. The default account's view
+ * (guardKV) can neither read nor list them, so nothing in the existing modules can reach them by accident.
+ */
+export const PLATFORM_PREFIXES: readonly string[] = ['t/', 'accounts/', 'slugs/', 'emails/', 'platform/', 'stripe-'];
+
+/** The prefix under which an account other than the default one keeps everything: `t/<id>/`. */
+export function accountPrefix(accountId: string): string {
+  if (!/^[A-Za-z0-9_-]{1,80}$/.test(accountId)) throw new Error('accountPrefix: invalid account id');
+  return `t/${accountId}/`;
+}
+
+function innerKey(key: string): string {
+  if (typeof key !== 'string' || key === '') throw new Error('KV key must not be empty');
+  if (key.startsWith('/')) throw new Error(`KV key must not start with "/": ${key}`);
+  return key;
+}
+
+/**
+ * One account's view of the store: every key is written and read under `prefix`, and listings answer the
+ * keys without it. A key handed in can never name anything outside the prefix: it is only ever appended to
+ * it (there is no ".." in a flat key space). This is what keeps one account's data away from another's.
+ */
+export function prefixKV(kv: KV, prefix: string): KV {
+  if (!/^t\/[A-Za-z0-9_-]{1,80}\/$/.test(prefix)) throw new Error(`prefixKV: invalid prefix "${prefix}"`);
+  const k = (key: string): string => `${prefix}${innerKey(key)}`;
+  const strip = (keys: string[]): string[] => keys.filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length));
+  return {
+    getJSON: async (key) => kv.getJSON(k(key)),
+    getJSONWithEtag: async (key) => kv.getJSONWithEtag(k(key)),
+    setJSON: async (key, value, opts) => kv.setJSON(k(key), value, opts),
+    delete: async (key) => kv.delete(k(key)),
+    list: async (p) => strip(await kv.list(`${prefix}${p}`)),
+    async *listPages(p: string): AsyncGenerator<string[]> {
+      for await (const page of listKeyPages(kv, `${prefix}${p}`)) yield strip(page);
+    },
+    getBlob: async (key) => kv.getBlob(k(key)),
+    setBlob: async (key, data, metadata) => kv.setBlob(k(key), data, metadata),
+  };
+}
+
+function isPlatformKey(key: string): boolean {
+  return PLATFORM_PREFIXES.some((p) => key.startsWith(p));
+}
+
+/**
+ * The default account's view: the store as it was before accounts existed (its keys stay unprefixed, so
+ * Jimi's data never moved), minus the platform's prefixes, which it can neither touch nor list.
+ */
+export function guardKV(kv: KV): KV {
+  const k = (key: string): string => {
+    innerKey(key);
+    if (isPlatformKey(key)) throw new Error(`KV: "${key.split('/')[0]}/" belongs to the platform, not to this account`);
+    return key;
+  };
+  const keep = (keys: string[]): string[] => keys.filter((key) => !isPlatformKey(key));
+  return {
+    getJSON: async (key) => kv.getJSON(k(key)),
+    getJSONWithEtag: async (key) => kv.getJSONWithEtag(k(key)),
+    setJSON: async (key, value, opts) => kv.setJSON(k(key), value, opts),
+    delete: async (key) => kv.delete(k(key)),
+    list: async (p) => keep(await kv.list(p)),
+    async *listPages(p: string): AsyncGenerator<string[]> {
+      for await (const page of listKeyPages(kv, p)) yield keep(page);
+    },
+    getBlob: async (key) => kv.getBlob(k(key)),
+    setBlob: async (key, data, metadata) => kv.setBlob(k(key), data, metadata),
+  };
+}
+
 // ───────────────────────── self test ─────────────────────────
 
 export interface KVSelfTestResult {

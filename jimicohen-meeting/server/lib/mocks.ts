@@ -9,7 +9,7 @@
  *
  *   { id, at, service, kind, method, url, status, ok, ...details }
  *
- *   service  google | gmail | resend | twilio | anthropic | ics | unknown
+ *   service  google | gmail | resend | twilio | anthropic | ics | stripe | unknown
  *   kind     token, userinfo, revoke, calendar_list, timezone, freebusy, calendar_insert,
  *            calendar_get, calendar_patch, calendar_delete, email, email_duplicate, sms, call,
  *            call_update, call_get, llm, ics_feed, unknown
@@ -331,6 +331,10 @@ function route(call: Call): Plan {
   }
   if (host === 'api.anthropic.com' && method === 'POST' && path === '/v1/messages') return planAnthropic(call);
   if (url.origin === DEV_ICS_ORIGIN && method === 'GET') return planIcsFeed(call);
+  if (host === 'api.stripe.com' && method === 'POST') {
+    const plan = planStripe(call);
+    if (plan) return plan;
+  }
 
   return {
     service: 'unknown',
@@ -1600,6 +1604,98 @@ function planIcsFeed(call: Call): Plan {
       if (typeof feed.status === 'number' && feed.status !== 200) return { status: feed.status, text: `Feed answered ${feed.status}`, entry: { feed: name } };
       const body = icsFrom(feed, name);
       return { status: 200, text: body, headers: { 'Content-Type': 'text/calendar; charset=utf-8' }, entry: { feed: name, bytes: Buffer.byteLength(body, 'utf8') } };
+    },
+  };
+}
+
+// ───────────────────────── Stripe ─────────────────────────
+
+/** `dev/stripe/<kind>/<id>`: customers, Checkout sessions, portal sessions and subscriptions the stand-in made (server/lib/stripeDev.ts). */
+export const DEV_STRIPE_PREFIX = 'dev/stripe/';
+
+function stripeError(status: number, message: string, type = 'invalid_request_error'): Outcome {
+  return { status, json: { error: { type, message } }, entry: { error: message } };
+}
+
+function originOfUrl(raw: string): string | null {
+  try {
+    const url = new URL(raw);
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.origin : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Stripe's API for what the app asks of it: a customer, a Checkout session in subscription mode, a customer
+ * portal session. The hosted pages they point at are played by the dev server (/__stripe/...), on the
+ * origin of the app's own return address, so a browser test never leaves the machine.
+ */
+function planStripe(call: Call): Plan | null {
+  const path = call.url.pathname;
+  const kind = path === '/v1/customers' ? 'customer' : path === '/v1/checkout/sessions' ? 'checkout' : path === '/v1/billing_portal/sessions' ? 'portal' : null;
+  if (!kind) return null;
+  return {
+    service: 'stripe',
+    kind,
+    tags: ['stripe'],
+    run: async (mock) => {
+      const key = bearer(call);
+      if (!key || key.startsWith('invalid') || !/^(sk|rk)_(test|live)_/.test(key)) return stripeError(401, 'Invalid API Key provided.', 'authentication_error');
+      const form = new URLSearchParams(call.body);
+      const idem = call.headers.get('idempotency-key') ?? '';
+      if (idem) {
+        const kept = await mock.kv.getJSON<{ response: unknown }>(`${DEV_STRIPE_PREFIX}idem/${sha(idem).slice(0, 32)}`);
+        if (kept) return { status: 200, json: kept.response, entry: { replayed: true } };
+      }
+      let response: Record<string, unknown>;
+      let entry: Record<string, unknown>;
+      if (kind === 'customer') {
+        const id = `cus_${hex(7)}`;
+        const record = { id, email: form.get('email') ?? '', name: form.get('name') ?? '', accountId: form.get('metadata[account_id]') ?? '' };
+        await mock.kv.setJSON(`${DEV_STRIPE_PREFIX}customers/${id}`, record);
+        response = { id, object: 'customer', email: record.email, metadata: { account_id: record.accountId } };
+        entry = { customer: id, email: record.email, accountId: record.accountId };
+      } else if (kind === 'checkout') {
+        if (form.get('mode') !== 'subscription') return stripeError(400, 'This stand-in only makes subscription sessions.');
+        const success = form.get('success_url') ?? '';
+        const origin = originOfUrl(success);
+        if (!origin || !originOfUrl(form.get('cancel_url') ?? '')) return stripeError(400, 'Not a valid URL: success_url or cancel_url.');
+        const priceId = form.get('line_items[0][price]') ?? '';
+        const amount = Number(form.get('line_items[0][price_data][unit_amount]') ?? '0');
+        if (!priceId && !(amount > 0)) return stripeError(400, 'Missing required param: line_items[0][price] or line_items[0][price_data].');
+        const id = `cs_test_${hex(12)}`;
+        const session = {
+          id,
+          customer: form.get('customer') ?? '',
+          clientReference: form.get('client_reference_id') ?? '',
+          accountId: form.get('metadata[account_id]') ?? '',
+          subscriptionAccountId: form.get('subscription_data[metadata][account_id]') ?? '',
+          successUrl: success,
+          cancelUrl: form.get('cancel_url') ?? '',
+          priceId,
+          amount: priceId ? 900 : amount,
+          currency: form.get('line_items[0][price_data][currency]') ?? 'usd',
+          interval: form.get('line_items[0][price_data][recurring][interval]') ?? 'month',
+          product: form.get('line_items[0][price_data][product_data][name]') ?? '',
+          status: 'open',
+          createdAt: mock.at,
+        };
+        await mock.kv.setJSON(`${DEV_STRIPE_PREFIX}sessions/${id}`, session);
+        response = { id, object: 'checkout.session', mode: 'subscription', url: `${origin}/__stripe/checkout/${id}`, customer: session.customer };
+        entry = { session: id, customer: session.customer, accountId: session.accountId, amount: session.amount, currency: session.currency, interval: session.interval, priceId: priceId || null };
+      } else {
+        const customer = form.get('customer') ?? '';
+        const back = form.get('return_url') ?? '';
+        const origin = originOfUrl(back);
+        if (!customer || !origin) return stripeError(400, 'Missing required param: customer or return_url.');
+        const id = `bps_${hex(8)}`;
+        await mock.kv.setJSON(`${DEV_STRIPE_PREFIX}portals/${id}`, { id, customer, returnUrl: back, createdAt: mock.at });
+        response = { id, object: 'billing_portal.session', url: `${origin}/__stripe/portal/${id}`, customer };
+        entry = { portal: id, customer };
+      }
+      if (idem) await mock.kv.setJSON(`${DEV_STRIPE_PREFIX}idem/${sha(idem).slice(0, 32)}`, { response });
+      return { status: 200, json: response, entry };
     },
   };
 }

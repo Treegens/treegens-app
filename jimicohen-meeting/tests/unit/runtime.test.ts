@@ -22,6 +22,10 @@ const ENV_NAMES = [
   'TWILIO_FROM_NUMBER',
   'ANTHROPIC_API_KEY',
   'RESEND_API_KEY',
+  'STRIPE_SECRET_KEY',
+  'STRIPE_WEBHOOK_SECRET',
+  'STRIPE_PRICE_ID',
+  'PLATFORM_BASE_URL',
   'MEETING_CLIENT_IP_HEADER',
   'MEETING_MOCK_PROVIDERS',
 ];
@@ -72,6 +76,10 @@ describe('envFromProcess', () => {
     process.env.ANTHROPIC_API_KEY = anthropicShaped('a');
     process.env.RESEND_API_KEY = 'rkey';
     process.env.EMBED_BASE_URL = 'https://meeting-site.netlify.app/meeting/';
+    process.env.STRIPE_SECRET_KEY = 'sk_test_abc';
+    process.env.STRIPE_WEBHOOK_SECRET = 'whsec_abc';
+    process.env.STRIPE_PRICE_ID = 'price_abc';
+    process.env.PLATFORM_BASE_URL = 'https://treely.si/';
 
     expect(envFromProcess()).toEqual({
       secretKey: 'c2VjcmV0',
@@ -87,8 +95,18 @@ describe('envFromProcess', () => {
         twilioFromNumber: '+15550001111',
         anthropicApiKey: anthropicShaped('a'),
         resendApiKey: 'rkey',
+        stripeSecretKey: 'sk_test_abc',
+        stripeWebhookSecret: 'whsec_abc',
+        stripePriceId: 'price_abc',
       },
+      platformBaseUrl: 'https://treely.si',
     });
+  });
+
+  it('puts every account on treely.si unless PLATFORM_BASE_URL says otherwise', () => {
+    expect(envFromProcess().platformBaseUrl).toBe('https://treely.si');
+    process.env.PLATFORM_BASE_URL = 'not a url';
+    expect(envFromProcess().platformBaseUrl).toBe('https://treely.si');
   });
 
   it("does not take Netlify AI Gateway's injected ANTHROPIC_API_KEY for an Anthropic key", () => {

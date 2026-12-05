@@ -13,6 +13,8 @@ import { Bot, CalendarCheck, Check, ChevronRight, CircleCheck, Mail, MessageSqua
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import type { AdminHost, GoogleCalendarListItem, GoogleRemovalPreview, IntegrationsStatus, IntegrationsUpdate, SiteSettings } from '../../../shared/types';
 import { APP_BASE, ApiFailure, disconnectGoogle, errorMessage, getAccountCalendars, getHostCalendars, getRemovalPreview, googleConnectUrl, removeGoogleAccount, saveIntegrations, saveSite, testIntegration, updateHost } from '../../lib/api';
+import { IS_ACCOUNT } from '../../lib/mount';
+import { PLATFORM_NAME } from '../../../shared/accounts';
 import { accountsNeedingReconnect, allAccounts, extraAccounts } from '../../lib/googleAccounts';
 import { OtherGoogleAccounts, accountsSummary, removalLines, type AccountsApi } from '../components/GoogleAccounts';
 import { Button, Checkbox, ConfirmDialog, Field, Input, RadioGroup, Select, Skeleton, useToast } from '../../ui';
@@ -87,6 +89,8 @@ function without(fields: Record<string, string>, key: string): Record<string, st
 
 /** Said under a value that is set in the deployment's environment and therefore cannot be changed here. */
 function EnvNote({ names }: { names: string }) {
+  // On an account's dashboard (treely.si/<name>) these are the platform's, lent to every account.
+  if (IS_ACCOUNT) return <p className="ix-text">{PLATFORM_NAME} provides this for you. There is nothing to set up here.</p>;
   return <p className="ix-text">Set in your deployment settings ({names}), which win over anything saved here. Change it there and redeploy.</p>;
 }
 
@@ -729,7 +733,14 @@ function EmailCard({ open, onToggle }: CardProps) {
         </IxBlock>
       ) : null}
 
-      {showResend ? (
+      {showResend && IS_ACCOUNT ? (
+        <IxBlock title={`Email from ${PLATFORM_NAME}`}>
+          <p className="ix-text">
+            Confirmations and reminders go out from {PLATFORM_NAME} with your name as the sender, and replies come straight to you. There is nothing to set up. Connect your own Gmail above
+            if you would rather send from it.
+          </p>
+        </IxBlock>
+      ) : showResend ? (
         <IxBlock title="Resend">
           <Steps>
             <Step title="Create a Resend account" done={email.resendConfigured}>
@@ -907,7 +918,7 @@ function TwilioCard({ open, onToggle }: CardProps) {
 
   const toClean = cleanPhone(to);
   const toValid = E164.test(toClean);
-  const smsWebhook = `${data.integrations.baseUrl.replace(/\/+$/, '')}/api/twilio/sms`;
+  const smsWebhook = `${(data.integrations.apiBaseUrl ?? `${data.integrations.baseUrl.replace(/\/+$/, '')}/api`).replace(/\/+$/, '')}/twilio/sms`;
 
   return (
     <IntegrationCard

@@ -48,6 +48,17 @@ export function normalizeBaseUrl(raw: string | undefined): string {
   return `${url.origin}${path === '' ? BASE_PATH : path}`;
 }
 
+/** "https://treely.si/" → "https://treely.si"; '' for anything that is not an http(s) URL. */
+function originOnly(raw: string | undefined): string {
+  if (!raw) return '';
+  try {
+    const url = new URL(raw);
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.origin : '';
+  } catch {
+    return '';
+  }
+}
+
 export function envFromProcess(): Env {
   const setupCodeHash = readEnv('MEETING_SETUP_CODE_HASH')?.toLowerCase();
   return {
@@ -69,7 +80,12 @@ export function envFromProcess(): Env {
       twilioFromNumber: readEnv('TWILIO_FROM_NUMBER'),
       anthropicApiKey: anthropicKeyFromEnv(),
       resendApiKey: readEnv('RESEND_API_KEY'),
+      stripeSecretKey: readEnv('STRIPE_SECRET_KEY'),
+      stripeWebhookSecret: readEnv('STRIPE_WEBHOOK_SECRET'),
+      stripePriceId: readEnv('STRIPE_PRICE_ID'),
     },
+    // Where every account's pages live: https://treely.si/<slug>.
+    platformBaseUrl: originOnly(readEnv('PLATFORM_BASE_URL')) || 'https://treely.si',
   };
 }
 

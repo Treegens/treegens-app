@@ -1,0 +1,307 @@
+/* treely.si's own pages (src/platform/PlatformApp.tsx). Built on the dashboard's tokens (--a-*). */
+
+.tp {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  min-height: 100dvh;
+  background:
+    radial-gradient(60% 40% at 0% 0%, rgb(94 222 142 / 0.16), transparent 70%),
+    radial-gradient(50% 40% at 100% 0%, rgb(224 176 78 / 0.12), transparent 70%),
+    var(--a-bg);
+  color: var(--a-text);
+}
+
+.tp-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: calc(16px + env(safe-area-inset-top)) 20px 8px;
+}
+
+.tp-top__brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: inherit;
+  font-family: var(--a-font-display);
+  font-size: 1.35rem;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  text-decoration: none;
+}
+
+.tp-top__nav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tp-top__link,
+.tp-top__cta {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  padding: 0 14px;
+  border-radius: 999px;
+  color: var(--a-text);
+  font-weight: 550;
+  text-decoration: none;
+}
+
+.tp-top__link:hover {
+  background: var(--a-hover);
+}
+
+.tp-top__cta {
+  background: #143524;
+  color: #f2ede2;
+}
+
+.tp-top__cta:hover {
+  background: #0b1d14;
+}
+
+.tp-main {
+  flex: 1;
+  width: 100%;
+  max-width: 480px;
+  margin: 0 auto;
+  padding: 24px 16px 48px;
+}
+
+.tp-main--wide {
+  max-width: 1080px;
+  padding-left: 20px;
+  padding-right: 20px;
+}
+
+.tp-foot {
+  padding: 24px 16px calc(24px + env(safe-area-inset-bottom));
+  color: var(--a-muted);
+  font-size: var(--a-text-sm);
+  text-align: center;
+}
+
+.tp-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--a-primary-text);
+  font-size: 0.8rem;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.tp-hero {
+  padding: clamp(24px, 6vw, 72px) 0 clamp(24px, 4vw, 48px);
+  max-width: 720px;
+}
+
+.tp-hero__title {
+  margin-top: 12px;
+  font-family: var(--a-font-display);
+  font-size: clamp(2.25rem, 1.4rem + 3.6vw, 4rem);
+  font-weight: 450;
+  letter-spacing: -0.03em;
+  line-height: 1.04;
+  text-wrap: balance;
+}
+
+.tp-hero__lead {
+  margin-top: 16px;
+  max-width: 36em;
+  color: var(--a-muted);
+  font-size: 1.125rem;
+  line-height: 1.55;
+}
+
+.tp-hero__actions {
+  margin-top: 28px;
+}
+
+.tp-pledge {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 16px;
+  align-items: stretch;
+}
+
+.tp-pledge__price,
+.tp-count {
+  padding: 24px;
+  border-radius: 20px;
+}
+
+.tp-pledge__price {
+  background: #143524;
+  color: #f2ede2;
+}
+
+.tp-pledge__title {
+  font-family: var(--a-font-display);
+  font-size: clamp(1.5rem, 1.1rem + 1.4vw, 2.125rem);
+  font-weight: 450;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+}
+
+.tp-pledge__price p {
+  margin-top: 12px;
+  color: #c9cfbf;
+}
+
+.tp-count {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  background: var(--a-surface);
+  border: 1px solid var(--a-border);
+}
+
+.tp-count svg {
+  flex: none;
+  color: #1f8a4c;
+}
+
+.tp-count__number {
+  font-family: var(--a-font-display);
+  font-size: 2.5rem;
+  font-weight: 500;
+  line-height: 1;
+}
+
+.tp-count__label {
+  margin-top: 6px;
+  font-weight: 550;
+}
+
+.tp-count__sub {
+  margin-top: 2px;
+  color: var(--a-muted);
+  font-size: var(--a-text-sm);
+}
+
+.tp-features {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 32px;
+}
+
+.tp-feature {
+  padding: 20px;
+  border-radius: 16px;
+  background: var(--a-surface);
+  border: 1px solid var(--a-border);
+}
+
+.tp-feature svg {
+  color: #1f8a4c;
+}
+
+.tp-feature h3 {
+  margin-top: 10px;
+  font-size: 1rem;
+  font-weight: 650;
+}
+
+.tp-feature p {
+  margin-top: 6px;
+  color: var(--a-muted);
+  font-size: var(--a-text-sm);
+  line-height: 1.5;
+}
+
+.tp-form {
+  padding-top: 8px;
+}
+
+.tp-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 24px;
+  padding: 28px 24px;
+  border-radius: 20px;
+  background: var(--a-surface);
+  border: 1px solid var(--a-border);
+}
+
+.tp-card__icon {
+  color: #1f8a4c;
+}
+
+.tp-card__title {
+  font-family: var(--a-font-display);
+  font-size: 1.75rem;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+}
+
+.tp-card__text {
+  color: var(--a-muted);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.tp-card__text strong {
+  color: var(--a-text);
+}
+
+.tp-prefix {
+  color: var(--a-muted);
+  font-size: 0.95em;
+  white-space: nowrap;
+}
+
+.tp-ok {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #1f8a4c;
+  font-weight: 550;
+}
+
+.tp-small {
+  color: var(--a-muted);
+  font-size: var(--a-text-sm);
+  text-align: center;
+}
+
+.tp-small a {
+  color: var(--a-primary-text);
+  font-weight: 600;
+}
+
+@media (max-width: 899.98px) {
+  .tp-pledge {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .tp-features {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 559.98px) {
+  .tp-features {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .tp-top {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+
+  .tp-main--wide {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+}

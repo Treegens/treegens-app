@@ -9,7 +9,7 @@ import { createHmac } from 'node:crypto';
 import { isSupportedCountry, parsePhoneNumberFromString, type CountryCode } from 'libphonenumber-js/min';
 import { parsePhoneNumberFromString as parseWithNumberTypes } from 'libphonenumber-js/max';
 import { hmacHex, safeEqual } from './crypto';
-import { API_PREFIX, BASE_PATH, type Ctx } from './ctx';
+import { API_PREFIX, BASE_PATH, apiBaseUrl, apiPath, isDefaultAccount, type Ctx } from './ctx';
 import type { Booking } from '../../shared/types';
 import { cacheGet, cacheSet, getSecrets } from './repo';
 
@@ -252,6 +252,13 @@ export function publicRequestUrls(ctx: Ctx, req: Request): string[] {
     parsed = new URL(req.url);
   } catch {
     return [];
+  }
+  if (!isDefaultAccount(ctx)) {
+    // Another account's webhooks name it in the path (/meeting/api/a/<slug>/...): Twilio signed the
+    // account's own API address, which only configuration knows.
+    const own = apiPath(ctx);
+    if (!parsed.pathname.startsWith(`${own}/`)) return [];
+    return portVariants(`${apiBaseUrl(ctx)}${parsed.pathname.slice(own.length)}${parsed.search}`);
   }
   if (!parsed.pathname.startsWith(`${API_PREFIX}/`)) return [];
   const tail = `${API_PREFIX.slice(BASE_PATH.length)}${parsed.pathname.slice(API_PREFIX.length)}${parsed.search}`;

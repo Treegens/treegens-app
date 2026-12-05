@@ -30,7 +30,7 @@ import { isSiteView, viewFor } from '../../shared/brands';
 import type { AssistantSettings, Booking, CallRecord, Host, IanaZone, SendResult, SiteSettings } from '../../shared/types';
 import { cancelBooking, confirmAttendance } from './booking';
 import { randomId, sha256Hex } from './crypto';
-import type { Ctx } from './ctx';
+import { apiBaseUrl, type Ctx } from './ctx';
 import { HttpError, readForm } from './http';
 import { enqueueJob, runDueJobs } from './jobs';
 import { reserveOutbound } from './outbound';
@@ -572,12 +572,8 @@ function sayVerb(text: string, s: Pick<CallScript, 'voice' | 'language'>): strin
   return `<Say voice="${xmlEscape(s.voice)}"${language}>${xmlEscape(text)}</Say>`;
 }
 
-function publicBase(ctx: Ctx): string {
-  return ctx.env.publicBaseUrl.replace(/\/+$/, '');
-}
-
 function webhookUrl(ctx: Ctx, step: 'start' | 'turn' | 'status' | 'amd', callId: string): string {
-  return `${publicBase(ctx)}/api/twilio/voice/${step}?c=${encodeURIComponent(callId)}`;
+  return `${apiBaseUrl(ctx)}/twilio/voice/${step}?c=${encodeURIComponent(callId)}`;
 }
 
 /**

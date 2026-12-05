@@ -4,6 +4,8 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
+    <!-- The same policy as the /meeting/* header (netlify.toml), for the pages served outside /meeting (treely.si/<name>), which get no header of their own. -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'self'; form-action 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; connect-src 'self'; script-src 'self'; manifest-src 'self'" />
     <title>Book a meeting</title>
     <meta name="description" content="Pick a time that works for you." />
     <link rel="icon" href="/meeting/favicon.svg" type="image/svg+xml" />
