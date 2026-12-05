@@ -966,7 +966,9 @@ export interface PublicPlan {
   plan: AccountPlan;
   /** whether the public pages are open */
   open: boolean;
-  closedReason?: 'unverified' | 'pending' | 'past_due' | 'canceled' | 'off';
+  closedReason?: 'unverified' | 'pending' | 'past_due' | 'canceled' | 'off' | 'awaiting_approval' | 'rejected';
+  /** Jimi's say on the account: a free account waits for him, a paid plan approves itself */
+  approval?: 'pending' | 'approved' | 'rejected';
   verified: boolean;
   email?: string;
   /** trees pledged so far */
@@ -1020,6 +1022,7 @@ export interface PlatformSettingsView {
 }
 
 export interface PlatformAccountRow {
+  approval: 'pending' | 'approved' | 'rejected';
   id: string;
   name: string;
   slug: string;

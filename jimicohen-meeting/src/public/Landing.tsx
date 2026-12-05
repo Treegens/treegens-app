@@ -21,6 +21,7 @@ type State = { status: 'loading' } | { status: 'ready'; site: PublicSite } | { s
 
 /** The heading of a closed account's page (treely.si/<name>): not open yet, or closed. */
 export function closedTitle(closed: { reason: string }): string {
+  if (closed.reason === 'awaiting_approval') return 'This page is waiting for approval';
   return closed.reason === 'unverified' || closed.reason === 'pending' ? 'This booking page is not open yet' : 'This booking page is closed';
 }
 

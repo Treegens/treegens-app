@@ -282,6 +282,11 @@ function withPlan(a: Account, plan: Plan, event: StripeEvent, nowIso: string): A
   }
   if (plan === 'past_due') next.pastDueSince = a.pastDueSince ?? nowIso;
   else next.pastDueSince = null;
+  // A paid plan approves the account by itself. One Jimi rejected stays rejected.
+  if (plan === 'active' && a.approval !== 'approved' && a.approval !== 'rejected') {
+    next.approval = 'approved';
+    next.approvalChangedAt = nowIso;
+  }
   return next;
 }
 

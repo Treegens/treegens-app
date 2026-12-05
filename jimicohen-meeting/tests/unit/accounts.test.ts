@@ -34,6 +34,7 @@ function account(over: Partial<Account> = {}): Account {
     plan: 'active',
     planUpdatedAt: '2026-12-01T00:10:00.000Z',
     trees: 0,
+    approval: 'approved',
     ...over,
   };
 }
@@ -174,6 +175,13 @@ describe('when an account’s pages are open', () => {
   it('opens a verified account with a free code or a running plan', () => {
     expect(accountOpenState(account({ plan: 'free_code' }), NOW).open).toBe(true);
     expect(accountOpenState(account({ plan: 'active' }), NOW).open).toBe(true);
+  });
+
+  it('keeps a free account closed until Jimi approves it, and closes a rejected one', () => {
+    expect(accountOpenState(account({ plan: 'free_code', approval: 'pending' }), NOW)).toEqual({ open: false, reason: 'awaiting_approval', message: 'This page is waiting for approval. Please check back soon.' });
+    expect(accountOpenState(account({ plan: 'free_code', approval: undefined }), NOW)).toMatchObject({ open: false, reason: 'awaiting_approval' });
+    expect(accountOpenState(account({ plan: 'active', approval: undefined }), NOW).open).toBe(true);
+    expect(accountOpenState(account({ plan: 'active', approval: 'rejected' }), NOW)).toMatchObject({ open: false, reason: 'rejected', message: 'This booking page is switched off.' });
   });
 
   it('keeps it closed until the email is proven, also with a free code', () => {

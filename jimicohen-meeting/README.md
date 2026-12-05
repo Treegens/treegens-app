@@ -230,7 +230,7 @@ every month**, paid through Stripe. Jimi plants the trees through Treegens himse
 | Per account | Links in emails, texts and invitations are built from `https://treely.si/<name>`. Keys for signing and sealing are derived per account (`server/lib/crypto.ts`), so a session, a manage link or a sealed key of one account is worthless for another. Each account has its own session cookie (`mtg_session_<id>`), so one browser can be signed in to several. |
 | The front end | One app. `/` is the platform's front page (with the trees pledged this month), `/signup`, `/signup/verify`, `/login`, and `/<name>/...` an account's pages, dashboard (`/<name>/admin`) and co-host links. `src/lib/mount.ts` reads which one from the address. The app's files stay under `/meeting/`. |
 | Netlify | The last rule of `netlify.toml` serves the app's page for any other address (not forced, so files, the short pages and the API win), and `https://treely.si/` gets the front page. The alias rules for `/jimi` and `/ecochampions` stay in the generated `_redirects`. Pages outside `/meeting` get the same Content Security Policy from a meta tag in `index.html`; an account's dashboard refuses to show inside a frame itself. |
-| Scheduled work | `runPlatformScheduled` (`server/cron.ts`): Jimi's account first (with the one-time moves, his alone), then the other accounts in turns within the same 25 seconds. A stored cursor (`platform/cron-cursor`) makes the accounts a run did not reach go first next time. Switched off accounts, and accounts that have not proven their email, are skipped. |
+| Scheduled work | `runPlatformScheduled` (`server/cron.ts`): Jimi's account first (with the one-time moves, his alone), then the other accounts in turns within the same 25 seconds. A stored cursor (`platform/cron-cursor`) makes the accounts a run did not reach go first next time. Switched off accounts, and accounts that have not proven their email, are skipped, and so are accounts Jimi has not approved. |
 
 **Signing up** asks for a name, an email, a password, the page's name (3 to 30 lower case letters, numbers and
 hyphens, checked live; reserved names such as `meeting`, `meet`, `pod`, `jimi`, `jimicohen`, `default`, `ecochampions`, `admin`, `api`,
@@ -243,6 +243,20 @@ removed then. Sign-ups are limited to 5 an hour per visitor and 100 an hour in a
 sign-up link) goes out only through Jimi's Resend, never through his Gmail: without a Resend key and a verified sender
 on Jimi's account the page says that sign-ups open soon, and nothing is created.
 
+**Jimi approves every free account.** TREEGEN is public, so a free account could otherwise use bookings on its page
+to have Jimi's sender email anyone with text it wrote. Each account has an approval: `pending`, `approved` or
+`rejected` (an account record without one counts as pending unless its plan is active). A new free account starts
+pending: its public pages show "This page is waiting for approval", it borrows nothing from the platform (no Resend
+sender, no Google app), and the scheduled run skips it. Its dashboard works, with the banner "Your account is waiting
+for approval. We'll email you when it's live." Once it proves its email, Jimi gets one email at his notices address
+("New Treely sign-up waiting: <name> (treely.si/<name>)", with a link to the Platform page). A paid plan approves
+itself when Stripe says it is paid; those owners never see the banner and Jimi is not asked. Jimi's own account is
+always approved. On the Platform page, **Waiting for approval** at the top lists each free sign-up with a preview of
+what it put on its page, and **Approve** and **Reject**. Approve opens the page and emails the owner once ("Your Treely
+page is live"); Reject closes the account like switching it off, and a later payment never undoes it. The accounts list
+shows each approval with a way to change it. Only Jimi's session can change an approval. Mail about approvals goes
+out through Jimi's Resend only, at most 30 an hour of each kind.
+
 **Plans.** `free_code`, `pending` (signed up, not paid yet), `active`, `past_due` and `canceled`. A paid month
 (Stripe's `invoice.paid`) adds 90 trees to the account and to the total on the front page. A failed payment keeps the
 pages open for 7 days. A `pending` or `canceled` plan, a payment more than 7 days late, an unconfirmed email or an
@@ -253,7 +267,7 @@ right under "Manage billing", never with a second Checkout.
 
 **Email for accounts** goes out through Jimi's Resend, from his verified sender address, with the account owner's
 name as the sender name and their email as the reply-to, unless the account connects its own Gmail. Only an account
-that has proven its email and is not switched off borrows Jimi's Resend and Google app; the dashboard's test email
+that has proven its email, is approved and is not switched off borrows Jimi's Resend and Google app; the dashboard's test email
 then goes only to the address the account signed up with. The accounts also
 use Jimi's Google app (one OAuth client for everyone). Twilio and Anthropic keys are each account's own: the
 environment's keys are never lent to an account.

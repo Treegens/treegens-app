@@ -6,14 +6,14 @@
 import { describe, expect, it } from 'vitest';
 import { handle, requestAccount } from '../../server/api';
 import { runPlatformScheduled } from '../../server/cron';
-import { accountBySlug, accountCtx, defaultCtx, getAccount, KEYS, listAccounts, type Account } from '../../server/lib/accounts';
+import { accountBySlug, accountCtx, defaultCtx, getAccount, KEYS, listAccounts, updateAccount, type Account } from '../../server/lib/accounts';
 import { rateLimitKey } from '../../server/lib/auth';
 import { signStripePayload } from '../../server/lib/billing';
 import { sha256Hex, signPayload } from '../../server/lib/crypto';
 import type { Ctx, Env } from '../../server/lib/ctx';
 import { buildGoogleAuthUrl, stateAccountSlug } from '../../server/lib/google';
 import { createMockFetch } from '../../server/lib/mocks';
-import { getSite, listJobs, putJob, updateSite } from '../../server/lib/repo';
+import { getSite, listJobs, putJob, updateHost, updateSite } from '../../server/lib/repo';
 import { memoryKV } from '../../server/lib/store';
 import { publicRequestUrls } from '../../server/lib/twilio';
 import { readOutbox } from '../../server/routes/dev';
@@ -93,12 +93,20 @@ async function verifyLinkOf(ctx: TestCtx, email: string): Promise<{ slug: string
   return { slug: m[1], t: m[2] };
 }
 
-async function verified(ctx: TestCtx, p: { slug: string; code?: string }): Promise<Client> {
+/**
+ * Signed up and email proven. A free account is then also approved, as Jimi would on the Platform page
+ * (a shortcut straight on the record; the approval routes have tests of their own), unless `approve: false`.
+ */
+async function verified(ctx: TestCtx, p: { slug: string; code?: string; approve?: boolean }): Promise<Client> {
   const { client, status } = await signUp(ctx, p);
   expect(status).toBe(201);
   const link = await verifyLinkOf(ctx, `${p.slug}@example.com`);
   const done = await client.json('POST', '/platform/verify', { body: { slug: link.slug, t: link.t } });
   expect(done.status).toBe(200);
+  if (p.code !== undefined && p.approve !== false) {
+    const account = (await accountBySlug(ctx, p.slug)) as Account;
+    await updateAccount(ctx, account.id, (a) => ({ ...a, approval: 'approved' }));
+  }
   return client;
 }
 
@@ -170,6 +178,12 @@ describe('signing up', () => {
     // The link signs that browser in too, and works once.
     expect((await fresh.json('GET', '/auth/state', { account: 'ada' })).body).toMatchObject({ authenticated: true });
     expect((await new Client(ctx).json('POST', '/platform/verify', { body: { slug: 'ada', t: link.t } })).body).toMatchObject({ already: true });
+
+    // Free accounts then wait for Jimi.
+    expect((await visitor.json('GET', '/public/site', { account: 'ada' })).body).toMatchObject({ closed: { reason: 'awaiting_approval' }, eventTypes: [] });
+    const admin = await jimi(ctx);
+    const ada = (await accountBySlug(ctx, 'ada')) as Account;
+    expect((await admin.call('PUT', `/platform/admin/accounts/${ada.id}`, { body: { approval: 'approved' } })).status).toBe(200);
 
     const open = await visitor.json<{ eventTypes: { slug: string }[]; profile: { name: string } }>('GET', '/public/site', { account: 'ada' });
     expect(open.body.profile.name).toBe('Ada Lovelace');
@@ -607,12 +621,13 @@ describe('email for an account', () => {
 // ───────────────────────── the scheduled run ─────────────────────────
 
 describe('the scheduled run across accounts', () => {
-  it("runs the default account first, then every other account's due jobs, and skips a switched off account", async () => {
+  it("runs the default account first, then every other account's due jobs, and skips a switched off or unapproved account", async () => {
     const ctx = platform();
     const admin = await jimi(ctx);
     await verified(ctx, { slug: 'ada', code: 'TREEGEN' });
     await verified(ctx, { slug: 'bob', code: 'TREEGEN' });
-    const accounts = [(await accountBySlug(ctx, 'ada')) as Account, (await accountBySlug(ctx, 'bob')) as Account];
+    await verified(ctx, { slug: 'cat', code: 'TREEGEN', approve: false });
+    const accounts = [(await accountBySlug(ctx, 'ada')) as Account, (await accountBySlug(ctx, 'bob')) as Account, (await accountBySlug(ctx, 'cat')) as Account];
     for (const a of accounts) {
       const tenant = await accountCtx(ctx, a);
       await putJob(tenant, { key: `jobs/${ctx.now().toISOString()}_job_${a.slug}`, kind: 'nothing-known', dueAt: ctx.now().toISOString(), attempts: 0 } as never);
@@ -623,6 +638,7 @@ describe('the scheduled run across accounts', () => {
     expect(Object.keys(summary)).toEqual(expect.arrayContaining(['default', 'accounts']));
     expect(Object.keys(summary.accounts as object)).toEqual(['ada']);
     expect(await listJobs(await accountCtx(ctx, B))).toHaveLength(1);
+    expect(await listJobs(await accountCtx(ctx, accounts[2]))).toHaveLength(1);
   });
 
   it('takes turns: the accounts a run did not get to come first in the next run', async () => {
@@ -764,5 +780,192 @@ describe('review findings', () => {
   it('"default" and the other names of the default account cannot be taken', async () => {
     const ctx = platform();
     for (const slug of ['default', 'jimicohen']) expect((await signUp(ctx, { slug })).status, slug).toBe(422);
+  });
+});
+
+// ───────────────────────── Jimi approves every free account ─────────────────────────
+
+describe('approval of new accounts', () => {
+  /** Jimi's Resend and verified sender, which approved accounts borrow, and his Google app. Returns his session. */
+  async function platformLends(ctx: TestCtx): Promise<Client> {
+    const admin = await jimi(ctx);
+    await admin.call('PUT', '/admin/integrations', { body: { resend: { apiKey: 're_platform_key_123' }, google: { clientId: 'platform-client.apps.googleusercontent.com', clientSecret: 'platform-secret' } } });
+    await updateSite(defaultCtx(ctx), (s) => ({ ...s, email: { ...s.email, fromEmail: 'bookings@treely.si' } }));
+    await updateHost(defaultCtx(ctx), 'host_owner', (h) => ({ ...h, email: 'jimi@jimicohen.test' }));
+    return admin;
+  }
+  const mails = async (ctx: TestCtx, to: string, subject?: RegExp) =>
+    ((await readOutbox(ctx.kv)) as { kind?: string; to?: string[]; subject?: string; service?: string; text?: string }[]).filter(
+      (e) => e.kind === 'email' && e.to?.includes(to) && (!subject || subject.test(e.subject ?? '')),
+    );
+
+  it('a free account waits closed, and borrows neither the platform sender nor Google, until Jimi approves it', async () => {
+    const ctx = platform();
+    await platformLends(ctx);
+    await verified(ctx, { slug: 'ada', code: 'TREEGEN', approve: false });
+    const ada = (await accountBySlug(ctx, 'ada')) as Account;
+    expect(ada.approval).toBe('pending');
+    const tenant = await accountCtx(ctx, ada);
+    expect(tenant.env.overrides).toEqual({});
+    expect(tenant.env.platformFromEmail).toBeUndefined();
+    const visitor = new Client(ctx);
+    const site = await visitor.json('GET', '/public/site', { account: 'ada' });
+    expect(site.body).toMatchObject({ closed: { reason: 'awaiting_approval', message: 'This page is waiting for approval. Please check back soon.' }, eventTypes: [] });
+    expect((await visitor.json('GET', '/public/event/intro', { account: 'ada' })).body).toMatchObject({ error: { code: 'account_closed' } });
+    expect((await book(visitor, 'ada')).status).toBe(403);
+    // Google connect: no keys lent, so nothing starts.
+    await expect(buildGoogleAuthUrl(tenant, { hostId: 'host_owner', returnTo: '/ada/admin/integrations' })).rejects.toThrow(/Google client ID/);
+    // Its own dashboard works, and says what it waits for.
+    const owner = new Client(ctx);
+    expect((await owner.call('POST', '/auth/login', { account: 'ada', body: { password: PASSWORD } })).status).toBe(200);
+    expect((await owner.json('GET', '/account/plan', { account: 'ada' })).body).toMatchObject({ plan: 'free_code', approval: 'pending', open: false, closedReason: 'awaiting_approval' });
+    // Nothing it sends goes out from the platform's sender (here only the local test outbox takes it).
+    await owner.call('POST', '/admin/integrations/test', { account: 'ada', body: { channel: 'email' } });
+    await ctx.settle();
+    const fromPlatform = ((await readOutbox(ctx.kv)) as { kind?: string; fromEmail?: string; subject?: string }[]).filter(
+      (e) => e.kind === 'email' && e.fromEmail === 'bookings@treely.si' && !/Confirm your email|sign-up waiting/.test(e.subject ?? ''),
+    );
+    expect(fromPlatform).toEqual([]);
+  });
+
+  it('Approve opens the page, lends the platform, and emails the owner once', async () => {
+    const ctx = platform();
+    const admin = await platformLends(ctx);
+    await verified(ctx, { slug: 'ada', code: 'TREEGEN', approve: false });
+    const ada = (await accountBySlug(ctx, 'ada')) as Account;
+    const res = await admin.json<{ account: { approval: string } }>('PUT', `/platform/admin/accounts/${ada.id}`, { body: { approval: 'approved' } });
+    expect(res.body.account.approval).toBe('approved');
+    await ctx.settle();
+    expect((await accountCtx(ctx, (await getAccount(ctx, ada.id))!)).env.overrides).toEqual({
+      resendApiKey: 're_platform_key_123',
+      googleClientId: 'platform-client.apps.googleusercontent.com',
+      googleClientSecret: 'platform-secret',
+    });
+    expect((await new Client(ctx).call('GET', '/public/event/intro', { account: 'ada' })).status).toBe(200);
+    expect((await book(new Client(ctx), 'ada')).status).toBe(201);
+    const live = await mails(ctx, 'ada@example.com', /Your Treely page is live/);
+    expect(live).toHaveLength(1);
+    expect(live[0].service).toBe('resend');
+    // Approving again, or after a reject and back, does not email again.
+    await admin.call('PUT', `/platform/admin/accounts/${ada.id}`, { body: { approval: 'approved' } });
+    await admin.call('PUT', `/platform/admin/accounts/${ada.id}`, { body: { approval: 'rejected' } });
+    await admin.call('PUT', `/platform/admin/accounts/${ada.id}`, { body: { approval: 'approved' } });
+    await ctx.settle();
+    expect(await mails(ctx, 'ada@example.com', /Your Treely page is live/)).toHaveLength(1);
+  });
+
+  it('Reject closes the account like switching it off, and borrows nothing', async () => {
+    const ctx = platform();
+    const admin = await platformLends(ctx);
+    await verified(ctx, { slug: 'ada', code: 'TREEGEN' });
+    const ada = (await accountBySlug(ctx, 'ada')) as Account;
+    expect((await new Client(ctx).call('GET', '/public/event/intro', { account: 'ada' })).status).toBe(200);
+    await admin.call('PUT', `/platform/admin/accounts/${ada.id}`, { body: { approval: 'rejected' } });
+    const after = (await getAccount(ctx, ada.id))!;
+    expect((await new Client(ctx).json('GET', '/public/event/intro', { account: 'ada' })).body).toMatchObject({ error: { code: 'account_closed', message: 'This booking page is switched off.' } });
+    expect((await accountCtx(ctx, after)).env.overrides).toEqual({});
+    // A payment never undoes a rejection.
+    await setStripe(ctx, admin);
+    const payer = await verified(ctx, { slug: 'payer' });
+    await payer.call('POST', '/account/checkout', { account: 'payer', body: {} });
+    const P = (await accountBySlug(ctx, 'payer')) as Account;
+    await admin.call('PUT', `/platform/admin/accounts/${P.id}`, { body: { approval: 'rejected' } });
+    await webhook(ctx, { id: 'evt_r', type: 'checkout.session.completed', data: { object: { id: 'cs_r', customer: P.stripe!.customerId, subscription: 'sub_r', payment_status: 'paid' } } });
+    expect(await getAccount(ctx, P.id)).toMatchObject({ plan: 'active', approval: 'rejected' });
+    expect((await new Client(ctx).call('GET', '/public/event/intro', { account: 'payer' })).status).toBe(403);
+  });
+
+  it('a paid plan approves the account by itself, and its owner never waits for Jimi', async () => {
+    const ctx = platform();
+    const admin = await platformLends(ctx);
+    await setStripe(ctx, admin);
+    const owner = await verified(ctx, { slug: 'payer' });
+    await ctx.settle();
+    // Nobody asks Jimi about a paid account.
+    expect(await mails(ctx, 'jimi@jimicohen.test', /sign-up waiting/)).toEqual([]);
+    await owner.call('POST', '/account/checkout', { account: 'payer', body: {} });
+    const account = (await accountBySlug(ctx, 'payer')) as Account;
+    expect(account.approval).toBe('pending');
+    await webhook(ctx, { id: 'evt_p', type: 'checkout.session.completed', data: { object: { id: 'cs_p', customer: account.stripe!.customerId, subscription: 'sub_p', payment_status: 'paid' } } });
+    expect(await getAccount(ctx, account.id)).toMatchObject({ plan: 'active', approval: 'approved' });
+    expect((await owner.json('GET', '/account/plan', { account: 'payer' })).body).toMatchObject({ approval: 'approved', open: true });
+    expect((await accountCtx(ctx, (await getAccount(ctx, account.id))!)).env.overrides).toMatchObject({ resendApiKey: 're_platform_key_123' });
+  });
+
+  it('an account record without an approval counts as pending unless its plan is active', async () => {
+    const { approvalOf, accountOpenState } = await import('../../server/lib/accounts');
+    const base = { id: 'acc_aaaaaaaaaaaaaaaa', slug: 'old', name: 'Old', email: 'old@example.com', createdAt: NOW, verifiedAt: NOW, planUpdatedAt: NOW, trees: 0 };
+    expect(approvalOf({ plan: 'free_code' })).toBe('pending');
+    expect(approvalOf({ plan: 'pending' })).toBe('pending');
+    expect(approvalOf({ plan: 'past_due' })).toBe('pending');
+    expect(approvalOf({ plan: 'active' })).toBe('approved');
+    expect(approvalOf({ plan: 'active', approval: 'rejected' })).toBe('rejected');
+    expect(accountOpenState({ ...base, plan: 'free_code' } as Account, Date.parse(NOW))).toMatchObject({ open: false, reason: 'awaiting_approval' });
+    expect(accountOpenState({ ...base, plan: 'active' } as Account, Date.parse(NOW))).toEqual({ open: true });
+  });
+
+  it('only Jimi can approve: no route lets an account approve itself', async () => {
+    const ctx = platform();
+    await platformLends(ctx);
+    const ada = await verified(ctx, { slug: 'ada', code: 'TREEGEN', approve: false });
+    const A = (await accountBySlug(ctx, 'ada')) as Account;
+    for (const account of [undefined, 'ada']) {
+      expect((await ada.call('PUT', `/platform/admin/accounts/${A.id}`, { account, body: { approval: 'approved' } })).status).toBe(401);
+      expect((await ada.call('GET', `/platform/admin/accounts/${A.id}/preview`, { account })).status).toBe(401);
+    }
+    // Header and path forms of the same route do not reach it either.
+    expect((await ada.call('PUT', `/a/ada/platform/admin/accounts/${A.id}`, { body: { approval: 'approved' } })).status).toBe(404);
+    // Its own settings carry no approval.
+    await ada.call('PUT', '/admin/site', { account: 'ada', body: { approval: 'approved', profile: { headline: 'x' } } });
+    await ada.call('PUT', '/admin/integrations', { account: 'ada', body: { approval: 'approved' } });
+    expect((await getAccount(ctx, A.id))!.approval).toBe('pending');
+    expect((await new Client(ctx).call('GET', '/public/event/intro', { account: 'ada' })).status).toBe(403);
+  });
+
+  it('Jimi hears once about each confirmed free sign-up waiting for him, by Resend only', async () => {
+    const ctx = platform();
+    const admin = await platformLends(ctx);
+    const { client } = await signUp(ctx, { slug: 'ada', code: 'TREEGEN', name: 'Ada Lovelace' });
+    await ctx.settle();
+    // Not before the email is proven.
+    expect(await mails(ctx, 'jimi@jimicohen.test', /sign-up waiting/)).toEqual([]);
+    const link = await verifyLinkOf(ctx, 'ada@example.com');
+    await client.call('POST', '/platform/verify', { body: { slug: 'ada', t: link.t } });
+    await new Client(ctx).call('POST', '/platform/verify', { body: { slug: 'ada', t: link.t } });
+    await ctx.settle();
+    const told = await mails(ctx, 'jimi@jimicohen.test', /sign-up waiting/);
+    expect(told).toHaveLength(1);
+    expect(told[0]).toMatchObject({ service: 'resend', subject: 'New Treely sign-up waiting: Ada Lovelace (treely.si/ada)' });
+    expect(told[0].text).toContain('https://jimicohen.com/meeting/admin/platform');
+    const { askJimiToApprove } = await import('../../server/routes/platform');
+    expect(await askJimiToApprove(ctx, ((await accountBySlug(ctx, 'ada')) as Account).id)).toBe(false);
+    await ctx.settle();
+    expect(await mails(ctx, 'jimi@jimicohen.test', /sign-up waiting/)).toHaveLength(1);
+    // The Platform page lists it as waiting, with a preview of what it put on its page.
+    const listed = await admin.json<{ accounts: { slug: string; approval: string }[] }>('GET', '/platform/admin/accounts');
+    expect(listed.body.accounts).toEqual([expect.objectContaining({ slug: 'ada', approval: 'pending' })]);
+    const A = (await accountBySlug(ctx, 'ada')) as Account;
+    const preview = await admin.json<{ profile: { name: string }; eventTypes: { title: string }[] }>('GET', `/platform/admin/accounts/${A.id}/preview`);
+    expect(preview.body.profile.name).toBe('Ada Lovelace');
+    expect(preview.body.eventTypes.map((e) => e.title)).toEqual(['Intro call', 'Meeting']);
+  });
+
+  it('no platform mail about approvals goes through Gmail, and none at all without the platform Resend', async () => {
+    const ctx = platform({ mockProviders: false });
+    const admin = await jimi(ctx);
+    // Jimi sends his own mail from Gmail; the platform's mail must not.
+    await admin.call('PUT', '/admin/integrations', { body: { google: { clientId: 'platform-client.apps.googleusercontent.com', clientSecret: 'platform-secret' } } });
+    await setMain({ ...defaultCtx(ctx), clock: ctx.clock, logs: ctx.logs, settle: ctx.settle } as TestCtx, 'host_owner', { email: 'jimi@gmail.example', gmailSend: true });
+    // A hand-made, proven free account (sign-up itself is closed without Resend).
+    const { askJimiToApprove } = await import('../../server/routes/platform');
+    await ctx.kv.setJSON('slugs/ada', { id: 'acc_aaaaaaaaaaaaaaaa' });
+    await ctx.kv.setJSON('accounts/acc_aaaaaaaaaaaaaaaa', { id: 'acc_aaaaaaaaaaaaaaaa', slug: 'ada', name: 'Ada', email: 'ada@example.com', createdAt: NOW, verifiedAt: NOW, plan: 'free_code', planUpdatedAt: NOW, trees: 0 });
+    expect(await askJimiToApprove(ctx, 'acc_aaaaaaaaaaaaaaaa')).toBe(false);
+    expect(await admin.call('PUT', '/platform/admin/accounts/acc_aaaaaaaaaaaaaaaa', { body: { approval: 'approved' } })).toMatchObject({ status: 200 });
+    await ctx.settle();
+    const sent = (await readOutbox(ctx.kv)) as { kind?: string; service?: string }[];
+    // Not even an attempt: no Google token asked for, no Gmail send.
+    expect(sent.filter((e) => e.service === 'gmail' || e.service === 'google' || e.kind === 'email')).toEqual([]);
+    expect(ctx.logs.filter((l) => (l.data as { provider?: string } | undefined)?.provider === 'gmail')).toEqual([]);
   });
 });

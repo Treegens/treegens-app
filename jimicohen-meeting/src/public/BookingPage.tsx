@@ -120,7 +120,7 @@ export default function BookingPage({ shortName }: { shortName?: ShortName } = {
         {state.status === 'loading' ? (
           <WidgetSkeleton />
         ) : state.status === 'account_closed' ? (
-          <PageMessage kind="missing" title={/not open yet/.test(state.message) ? 'This booking page is not open yet' : 'This booking page is closed'} description={state.message} embed={embed} />
+          <PageMessage kind="missing" title={/waiting for approval/.test(state.message) ? 'This page is waiting for approval' : /not open yet/.test(state.message) ? 'This booking page is not open yet' : 'This booking page is closed'} description={state.message} embed={embed} />
         ) : state.status === 'missing' ? (
           <PageMessage
             kind="missing"

@@ -9,7 +9,7 @@ import { alertCalendarTrouble, reconcileBookings, registerBookingJobHandlers } f
 import { getHostBusy, syncHostTimezone, type BusyProblem } from './lib/busy';
 import { accountsOf } from './lib/googleAccounts';
 import { remindEndingConnections } from './lib/googleExpiry';
-import { accountCtx, defaultCtx, KEYS as ACCOUNT_KEYS, listAccounts, type Account } from './lib/accounts';
+import { accountCtx, approvalOf, defaultCtx, KEYS as ACCOUNT_KEYS, listAccounts, type Account } from './lib/accounts';
 import type { Ctx } from './lib/ctx';
 import { runDueJobs } from './lib/jobs';
 import { KEYS, PRUNE_BUDGET_MS, PRUNE_LIMIT_PER_PREFIX, cacheGet, cacheSet, listHosts, pruneEphemeral } from './lib/repo';
@@ -279,7 +279,8 @@ export async function runPlatformScheduled(base: Ctx, opts?: ScheduledRunOptions
   const deadlineMs = startedMs + RUN_DEADLINE_MS;
   const listed = await step(base, 'listing the accounts', () => listAccounts(base));
   // An account that never proved its email has no open pages and borrows nothing: it waits until it does.
-  const others = Array.isArray(listed) ? listed.filter((a) => !a.disabledAt && !!a.verifiedAt) : [];
+  // Nor does one Jimi has not approved (or rejected): it has no open pages and no bookings to remind.
+  const others = Array.isArray(listed) ? listed.filter((a) => !a.disabledAt && !!a.verifiedAt && approvalOf(a) === 'approved') : [];
   const summary: Record<string, unknown> = { at: base.now().toISOString() };
 
   summary.default = await runScheduled(defaultCtx(base), {

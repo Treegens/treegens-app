@@ -7,7 +7,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { ExternalLink, TreePine } from 'lucide-react';
 import type { PlatformAccountRow, PlatformInfo, PlatformSettingsView } from '../../../shared/types';
-import { ApiFailure, errorMessage, getPlatformAccounts, getPlatformAdmin, savePlatformAdmin, setAccountDisabled, type PlatformAdminUpdate } from '../../lib/api';
+import { ApiFailure, errorMessage, getAccountPreview, getPlatformAccounts, getPlatformAdmin, savePlatformAdmin, setAccountApproval, setAccountDisabled, type AccountPreview, type PlatformAdminUpdate } from '../../lib/api';
 import { Badge, Button, Field, Input, LoadingBlock, Switch, useToast } from '../../ui';
 import { CopyField } from '../components/x/bits';
 import { Notice, Page, PageHeader, Section } from '../components/Page';
@@ -81,6 +81,19 @@ export default function PlatformPage() {
     void save('stripe', { stripe }, 'Stripe settings saved');
   };
 
+  const decide = async (row: PlatformAccountRow, approval: 'approved' | 'rejected') => {
+    setSaving(`${row.id}:${approval}`);
+    try {
+      const next = await setAccountApproval(row.id, approval);
+      setAccounts((list) => list?.map((a) => (a.id === next.id ? next : a)) ?? null);
+      toast.success(approval === 'approved' ? `${next.name}'s page is live` : `${next.name}'s account is rejected`, approval === 'approved' ? 'We emailed them to say so.' : 'Their page is closed.');
+    } catch (e) {
+      toast.error(errorMessage(e));
+    } finally {
+      setSaving(null);
+    }
+  };
+
   const toggleAccount = async (row: PlatformAccountRow) => {
     setSaving(row.id);
     try {
@@ -106,6 +119,8 @@ export default function PlatformPage() {
   return (
     <Page>
       <PageHeader title="Platform" description="Everyone who signed up for a booking page of their own at treely.si, and how they pay." />
+
+      <WaitingList accounts={accounts?.filter(isWaiting) ?? []} saving={saving} onDecide={decide} />
 
       {trees ? (
         <section className="adm-panel pl-trees" aria-label="Trees">
@@ -185,10 +200,10 @@ export default function PlatformPage() {
             <h2 className="adm-panel__title" id="pl-accounts">
               Accounts
             </h2>
-            <p className="adm-panel__desc">{accounts && accounts.length > 0 ? `${accounts.length} so far.` : 'Nobody has signed up yet.'}</p>
+            <p className="adm-panel__desc">{accounts && accounts.length > 0 ? `${accounts.length} so far, ${accounts.filter(isWaiting).length} waiting for approval.` : 'Nobody has signed up yet.'}</p>
           </div>
         </div>
-        {accounts && accounts.length > 0 ? (
+        {accounts && accounts.some((a) => !isWaiting(a)) ? (
           <div className="pl-table-wrap">
             <table className="pl-table">
               <thead>
@@ -199,13 +214,14 @@ export default function PlatformPage() {
                   <th scope="col">Plan</th>
                   <th scope="col">Created</th>
                   <th scope="col">Trees</th>
+                  <th scope="col">Approval</th>
                   <th scope="col">
                     <span className="u-vh">Switch off</span>
                   </th>
                 </tr>
               </thead>
               <tbody>
-                {accounts.map((a) => (
+                {accounts.filter((a) => !isWaiting(a)).map((a) => (
                   <tr key={a.id}>
                     <td>{a.name}</td>
                     <td>
@@ -221,6 +237,18 @@ export default function PlatformPage() {
                     <td>{DATE.format(new Date(a.createdAt))}</td>
                     <td>{number(a.trees)}</td>
                     <td>
+                      <Badge tone={APPROVAL_TONE[a.approval]}>{APPROVAL_WORDS[a.approval]}</Badge>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => void decide(a, a.approval === 'approved' ? 'rejected' : 'approved')}
+                        loading={saving === `${a.id}:${a.approval === 'approved' ? 'rejected' : 'approved'}`}
+                        aria-label={`${a.approval === 'approved' ? 'Reject' : 'Approve'} ${a.name}'s account`}
+                      >
+                        {a.approval === 'approved' ? 'Reject' : 'Approve'}
+                      </Button>
+                    </td>
+                    <td>
                       <Button size="sm" variant={a.disabled ? 'secondary' : 'ghost'} onClick={() => void toggleAccount(a)} loading={saving === a.id} aria-label={`${a.disabled ? 'Switch on' : 'Switch off'} ${a.name}'s account`}>
                         {a.disabled ? 'Switch on' : 'Switch off'}
                       </Button>
@@ -233,5 +261,97 @@ export default function PlatformPage() {
         ) : null}
       </section>
     </Page>
+  );
+}
+
+const APPROVAL_WORDS: Record<PlatformAccountRow['approval'], string> = { pending: 'Not approved', approved: 'Approved', rejected: 'Rejected' };
+const APPROVAL_TONE: Record<PlatformAccountRow['approval'], 'neutral' | 'success' | 'danger'> = { pending: 'neutral', approved: 'success', rejected: 'danger' };
+
+/** A free account that proved its email and waits for Jimi. Paid plans approve themselves and never wait here. */
+function isWaiting(a: PlatformAccountRow): boolean {
+  return a.approval === 'pending' && a.plan === 'free_code' && a.verified;
+}
+
+/** "Waiting for approval": at the top of the page, each with what it put on its page and Approve / Reject. */
+function WaitingList({ accounts, saving, onDecide }: { accounts: PlatformAccountRow[]; saving: string | null; onDecide: (row: PlatformAccountRow, approval: 'approved' | 'rejected') => Promise<void> }) {
+  if (accounts.length === 0) return null;
+  return (
+    <section className="adm-panel pl-waiting" aria-labelledby="pl-waiting">
+      <h2 className="adm-panel__title" id="pl-waiting">
+        Waiting for approval
+      </h2>
+      <p className="adm-panel__desc">Free sign-ups stay closed, and send no email from Treely, until you approve them.</p>
+      <ul className="pl-waiting__list" role="list">
+        {accounts.map((a) => (
+          <WaitingRow key={a.id} row={a} saving={saving} onDecide={onDecide} />
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function WaitingRow({ row, saving, onDecide }: { row: PlatformAccountRow; saving: string | null; onDecide: (row: PlatformAccountRow, approval: 'approved' | 'rejected') => Promise<void> }) {
+  const [preview, setPreview] = useState<AccountPreview | null>(null);
+  const [open, setOpen] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
+  const toggle = async () => {
+    setOpen((v) => !v);
+    if (preview || open) return;
+    try {
+      setPreview(await getAccountPreview(row.id));
+    } catch (e) {
+      setFailed(errorMessage(e));
+    }
+  };
+  return (
+    <li className="pl-waiting__item" aria-label={`${row.name}, waiting for approval`}>
+      <div className="pl-waiting__who">
+        <strong>{row.name}</strong>
+        <span>
+          {row.url.replace(/^https?:\/\//, '')} · {row.email} · {PLAN_WORDS[row.plan]} · signed up {DATE.format(new Date(row.createdAt))}
+        </span>
+      </div>
+      <div className="pl-waiting__actions">
+        <Button size="sm" variant="ghost" onClick={() => void toggle()} aria-expanded={open}>
+          {open ? 'Hide preview' : 'Preview'}
+        </Button>
+        <Button size="sm" variant="primary" onClick={() => void onDecide(row, 'approved')} loading={saving === `${row.id}:approved`} aria-label={`Approve ${row.name}`}>
+          Approve
+        </Button>
+        <Button size="sm" variant="danger-soft" onClick={() => void onDecide(row, 'rejected')} loading={saving === `${row.id}:rejected`} aria-label={`Reject ${row.name}`}>
+          Reject
+        </Button>
+      </div>
+      {open ? (
+        <div className="pl-preview">
+          {failed ? (
+            <p>{failed}</p>
+          ) : !preview ? (
+            <p>Loading</p>
+          ) : (
+            <>
+              <p className="pl-preview__headline">{preview.profile.headline || preview.profile.name}</p>
+              {preview.profile.welcome ? <p>{preview.profile.welcome}</p> : null}
+              <ul role="list">
+                {preview.eventTypes.map((e) => (
+                  <li key={e.slug}>
+                    <strong>{e.title}</strong>
+                    {e.description ? ` ${e.description}` : ''}
+                    {e.active ? '' : ' (off)'}
+                  </li>
+                ))}
+              </ul>
+              {preview.profile.links.length > 0 ? <p>Links: {preview.profile.links.map((l) => `${l.label} (${l.url})`).join(', ')}</p> : null}
+              <p className="pl-preview__note">
+                Its page, closed until you approve:{' '}
+                <a href={preview.url} target="_blank" rel="noopener noreferrer">
+                  {preview.url.replace(/^https?:\/\//, '')}
+                </a>
+              </p>
+            </>
+          )}
+        </div>
+      ) : null}
+    </li>
   );
 }

@@ -4,7 +4,7 @@
  * Stripe is the local stand-in (server/lib/mocks.ts, server/lib/stripeDev.ts): its Checkout and billing pages
  * are served by the dev server at /__stripe/..., and its events are signed and posted to the real webhook.
  */
-import { defineSuite } from './lib.mjs';
+import { DEFAULT_PASSWORD, SETUP_CODE, defineSuite } from './lib.mjs';
 import { MONDAY, PHONE_VIEWPORT, bookInBrowser, overflowReport, wallDay, zoned } from './public-helpers.mjs';
 
 const PASSWORD = 'a long enough password';
@@ -72,6 +72,8 @@ export default defineSuite('platform-accounts', { mockCreds: true }, async (t) =
       const view = phone ? PHONE_VIEWPORT : { viewport: { width, height: 900 } };
       const slug = phone ? 'ada-lovelace' : 'grace-h';
       const email = phone ? 'ada@example.com' : 'grace@example.com';
+      // Jimi's dashboard exists, with his address for notices.
+      await s.apiOk('POST', '/auth/setup', { body: { code: SETUP_CODE, password: DEFAULT_PASSWORD, deviceTimezone: 'UTC', email: 'jimi@jimicohen.test' } });
       const owner = await s.newPage({ ...view, timezoneId: 'UTC' });
 
       await s.step('the front page shows the plan and the trees pledged', async () => {
@@ -105,10 +107,38 @@ export default defineSuite('platform-accounts', { mockCreds: true }, async (t) =
         await owner.getByRole('link', { name: 'Open my dashboard' }).click();
         await owner.waitForURL((u) => u.pathname === `/${slug}/admin`);
         await owner.getByRole('heading', { name: /^(Good|Welcome|Hello|Hi)/, level: 1 }).or(owner.getByRole('heading', { level: 1 }).first()).first().waitFor();
-        // Free with the code: nothing asks to start a plan.
-        s.expect(await owner.locator('.pl-banner').count(), 'no plan banner').toBe(0);
+        // Free with the code: nothing asks to start a plan, but the account waits for Jimi.
+        await owner.locator('.pl-banner').getByText("Your account is waiting for approval. We'll email you when it's live.").waitFor();
         s.expect(await overflowReport(owner), 'nothing wider than the screen').toMatchObject({ scrolls: false, offenders: [] });
-        await s.screenshot(owner, `dashboard ${label}`);
+        await s.screenshot(owner, `dashboard waiting ${label}`);
+      });
+
+      await s.step('the page waits for approval, and Jimi is told once', async () => {
+        const visitor = await s.newPage({ timezoneId: NY, ...(phone ? PHONE_VIEWPORT : {}) });
+        await visitor.goto(accountUrl(s, slug));
+        await visitor.getByRole('heading', { name: 'This page is waiting for approval' }).waitFor();
+        await s.screenshot(visitor, `waiting for approval ${label}`);
+        const told = await s.waitForOutbox({ kind: 'email', to: 'jimi@jimicohen.test', subject: /^New Treely sign-up waiting: / });
+        s.expect(told, 'one email to Jimi').toHaveLength(1);
+        s.expect(told[0].subject, 'subject').toBe(`New Treely sign-up waiting: ${phone ? 'Ada Lovelace' : 'Grace Hopper'} (localhost:${s.server.port}/${slug})`);
+      });
+
+      await s.step('Jimi approves it on the Platform page, and the owner hears it is live', async () => {
+        const jimi = await s.newPage({ signedIn: true, ...view });
+        await jimi.goto(s.url('/admin/platform'));
+        const waiting = jimi.getByRole('region', { name: 'Waiting for approval' }).or(jimi.locator('.pl-waiting'));
+        await waiting.getByText(phone ? 'Ada Lovelace' : 'Grace Hopper').waitFor();
+        await waiting.getByRole('button', { name: 'Preview' }).click();
+        await waiting.getByText('Intro call').first().waitFor();
+        await s.screenshot(jimi, `platform waiting list ${label}`);
+        await waiting.getByRole('button', { name: `Approve ${phone ? 'Ada Lovelace' : 'Grace Hopper'}` }).click();
+        await jimi.getByText(`${phone ? 'Ada Lovelace' : 'Grace Hopper'}'s page is live`).waitFor();
+        s.expect(await jimi.locator('.pl-waiting').count(), 'nobody waiting any more').toBe(0);
+        await s.waitForOutbox({ kind: 'email', to: email, subject: 'Your Treely page is live' });
+        await owner.reload();
+        await owner.locator('.adm-pagehead__title').first().waitFor();
+        await owner.waitForLoadState('networkidle');
+        s.expect(await owner.locator('.pl-banner').count(), 'no banner once live').toBe(0);
       });
 
       let booked;
@@ -229,7 +259,11 @@ export default defineSuite('platform-accounts', { mockCreds: true }, async (t) =
       await s.settle();
       const link = new URL(await verifyLink(s, `${slug}@example.com`));
       await client.ok('POST', '/platform/verify', { body: { slug: link.searchParams.get('a'), t: link.searchParams.get('t') } });
+      // Jimi approves it (this scenario's client holds his session).
+      const { accounts } = await s.apiOk('GET', '/platform/admin/accounts');
+      await s.apiOk('PUT', `/platform/admin/accounts/${accounts.find((a) => a.slug === slug).id}`, { body: { approval: 'approved' } });
     };
+    await s.setupAdmin();
     await make('anna-a', 'Anna Alpha');
     await make('ben-b', 'Ben Beta');
     const browser = await s.newPage({ timezoneId: 'UTC' });

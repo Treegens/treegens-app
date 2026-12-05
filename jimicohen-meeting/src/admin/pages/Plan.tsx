@@ -18,6 +18,8 @@ const number = (n: number): string => new Intl.NumberFormat('en-US').format(n);
 /** The plan in a few words, for the badge. */
 function planLabel(plan: PublicPlan): { text: string; tone: 'success' | 'warning' | 'danger' | 'neutral' } {
   if (plan.disabled) return { text: 'Switched off', tone: 'danger' };
+  if (plan.approval === 'rejected') return { text: 'Switched off', tone: 'danger' };
+  if (plan.plan === 'free_code' && plan.approval === 'pending') return { text: 'Waiting for approval', tone: 'warning' };
   switch (plan.plan) {
     case 'free_code':
       return { text: 'Free', tone: 'success' };
@@ -137,7 +139,13 @@ export default function PlanPage() {
         </Notice>
       ) : null}
 
-      {plan.disabled ? (
+      {plan.verified && plan.plan === 'free_code' && plan.approval === 'pending' ? (
+        <Notice tone="info" title="Your account is waiting for approval">
+          We'll email you when it's live. Until then you can set up your page here; visitors see that it is waiting for approval.
+        </Notice>
+      ) : null}
+
+      {plan.disabled || plan.approval === 'rejected' ? (
         <Notice tone="danger" title="This account is switched off">
           Your booking page is closed. Please get in touch if you think this is a mistake.
         </Notice>

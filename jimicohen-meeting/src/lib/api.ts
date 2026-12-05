@@ -695,3 +695,19 @@ export function getPlatformAccounts(opts?: CallOptions): Promise<{ accounts: Pla
 export async function setAccountDisabled(id: string, disabled: boolean): Promise<PlatformAccountRow> {
   return unwrap(await request('PUT', `/platform/admin/accounts/${enc(id)}`, { body: { disabled }, noAccount: true }), 'account');
 }
+
+/** PUT /platform/admin/accounts/:id: approve an account, reject it, or put it back to waiting. */
+export async function setAccountApproval(id: string, approval: 'approved' | 'rejected' | 'pending'): Promise<PlatformAccountRow> {
+  return unwrap(await request('PUT', `/platform/admin/accounts/${enc(id)}`, { body: { approval }, noAccount: true }), 'account');
+}
+
+export interface AccountPreview {
+  profile: { name: string; headline: string; welcome: string; links: { label: string; url: string }[] };
+  eventTypes: { title: string; description: string; active: boolean; slug: string }[];
+  url: string;
+}
+
+/** GET /platform/admin/accounts/:id/preview: what a waiting account put on its page, as text. */
+export function getAccountPreview(id: string, opts?: CallOptions): Promise<AccountPreview> {
+  return request('GET', `/platform/admin/accounts/${enc(id)}/preview`, { ...opts, noAccount: true });
+}

@@ -26,6 +26,7 @@ import {
   accountBySlug,
   accountCtx,
   accountOpenState,
+  approvalOf,
   claimAccountNames,
   codeMatches,
   consumeVerifyToken,
@@ -60,7 +61,8 @@ import { MAX_PASSWORD_LENGTH } from '../lib/crypto';
 import { BASE_PATH, platformBaseUrl, type Ctx } from '../lib/ctx';
 import { renderEmailHtml, resendCanGoOut, renderEmailText, sendEmail } from '../lib/email';
 import { HttpError, json, readJson, readText, route, type Route } from '../lib/http';
-import { getSite, updateHost, updateSite } from '../lib/repo';
+import { getSite, listEventTypes, updateHost, updateSite } from '../lib/repo';
+import { resetAddress } from '../lib/resetEmail';
 import { FieldErrors, cleanText, isEmail, isZone } from '../lib/validate';
 import { MIN_PASSWORD_LENGTH } from './auth';
 
@@ -74,6 +76,8 @@ const SLUG_CHECKS_PER_MINUTE = 60;
 const VERIFY_TRIES_PER_VISITOR = 20;
 const RESENDS_PER_HOUR = 5;
 const WEBHOOK_BODY_LIMIT = 512 * 1024;
+/** Platform mail about approvals (to Jimi, and to owners Jimi approved), from everyone together. */
+const APPROVAL_MAILS_PER_HOUR = 30;
 
 const SIGNUPS_SOON = 'Sign-ups open soon. Please come back in a little while.';
 
@@ -190,7 +194,104 @@ function toRow(base: Ctx, a: Account): PlatformAccountRow {
     verified: !!a.verifiedAt,
     disabled: !!a.disabledAt,
     url: `${platformBaseUrl(base)}/${a.slug}`,
+    approval: approvalOf(a),
   };
+}
+
+/** "treely.si/ada" */
+function pageLabel(base: Ctx, slug: string): string {
+  return `${platformBaseUrl(base).replace(/^https?:\/\//, '')}/${slug}`;
+}
+
+/**
+ * Tells Jimi, once, that a free account proved its email and waits for him: one email to his notices
+ * address through the platform's Resend only. Never throws.
+ */
+export async function askJimiToApprove(base: Ctx, id: string): Promise<boolean> {
+  try {
+    let mine = false;
+    const account = await updateAccount(base, id, (a) => {
+      mine = false;
+      if (a.approvalRequestedAt || approvalOf(a) !== 'pending') return null;
+      mine = true;
+      return { ...a, approvalRequestedAt: base.now().toISOString() };
+    });
+    if (!account || !mine) return false;
+    try {
+      await rateLimit(base, 'approval-request', 'everyone', APPROVAL_MAILS_PER_HOUR, HOUR_SEC);
+    } catch {
+      base.log('warn', 'platform: too many approval requests this hour; this one is only on the Platform page', { account: id });
+      return false;
+    }
+    const jimi = defaultCtx(base);
+    const to = await resetAddress(jimi);
+    if (!to) {
+      base.log('warn', 'platform: no address on file to tell Jimi about a new sign-up', { account: id });
+      return false;
+    }
+    const url = `${jimi.env.publicBaseUrl.replace(/\/+$/, '')}/admin/platform`;
+    const label = pageLabel(base, account.slug);
+    const site = await getSite(jimi);
+    const content = {
+      heading: 'A new sign-up is waiting',
+      paragraphs: [`${account.name} (${account.email}) signed up with the free code and confirmed their email. Their page at ${label} stays closed until you approve it.`],
+      actions: [{ label: 'Open the Platform page', url, primary: true }],
+      footer: `Sent by ${PLATFORM_NAME}.`,
+      linkUrls: [url],
+    };
+    const sent = await sendEmail(
+      jimi,
+      { to: to.email, toName: to.name, subject: `New ${PLATFORM_NAME} sign-up waiting: ${account.name} (${label})`, text: renderEmailText(content), html: renderEmailHtml({ ...content, site }), fromName: PLATFORM_NAME },
+      { resendOnly: true },
+    );
+    if (!sent.ok) base.log('warn', 'platform: the approval request could not be emailed', { account: id, provider: sent.provider });
+    return sent.ok;
+  } catch (err) {
+    base.log('warn', 'platform: the approval request failed', { account: id, error: err instanceof Error ? err.name : 'unknown' });
+    return false;
+  }
+}
+
+/** Tells the owner, once, that Jimi approved the account and the page is live. Resend only. Never throws. */
+async function tellOwnerApproved(base: Ctx, id: string): Promise<boolean> {
+  try {
+    let mine = false;
+    const account = await updateAccount(base, id, (a) => {
+      mine = false;
+      if (a.approvalNoticeSentAt || approvalOf(a) !== 'approved') return null;
+      mine = true;
+      return { ...a, approvalNoticeSentAt: base.now().toISOString() };
+    });
+    if (!account || !mine) return false;
+    try {
+      await rateLimit(base, 'approval-notice', 'everyone', APPROVAL_MAILS_PER_HOUR, HOUR_SEC);
+    } catch {
+      base.log('warn', 'platform: too many approval notices this hour', { account: id });
+      return false;
+    }
+    const page = `${platformBaseUrl(base)}/${account.slug}`;
+    const content = {
+      heading: 'Your booking page is live',
+      paragraphs: [`Hi ${firstName(account.name) || 'there'}, your account is approved. People can now book time with you at ${pageLabel(base, account.slug)}.`],
+      actions: [
+        { label: 'See my page', url: page, primary: true },
+        { label: 'Open my dashboard', url: dashboardUrl(base, account.slug) },
+      ],
+      footer: `Sent by ${PLATFORM_NAME}.`,
+      linkUrls: [page, dashboardUrl(base, account.slug)],
+    };
+    const site = await getSite(await accountCtx(base, account));
+    const sent = await sendEmail(
+      defaultCtx(base),
+      { to: account.email, toName: account.name, subject: `Your ${PLATFORM_NAME} page is live`, text: renderEmailText(content), html: renderEmailHtml({ ...content, site }), fromName: PLATFORM_NAME },
+      { resendOnly: true },
+    );
+    if (!sent.ok) base.log('warn', 'platform: the approval notice could not be emailed', { account: id, provider: sent.provider });
+    return sent.ok;
+  } catch (err) {
+    base.log('warn', 'platform: the approval notice failed', { account: id, error: err instanceof Error ? err.name : 'unknown' });
+    return false;
+  }
 }
 
 /** The Platform page belongs to the default account's dashboard: its session, and nobody else's. */
@@ -266,6 +367,8 @@ export const routes: Route[] = [
       createdAt: now,
       verifiedAt: null,
       plan: free ? 'free_code' : 'pending',
+      // Jimi approves every free account himself; a paid plan approves itself (billing.ts).
+      approval: 'pending',
       planUpdatedAt: now,
       trees: 0,
     };
@@ -290,6 +393,8 @@ export const routes: Route[] = [
     const done = await consumeVerifyToken(base, found.id, typeof body.t === 'string' ? body.t : '');
     if (done === 'invalid') throw ended;
     base.log('info', 'platform: an account proved its email', { account: done.id });
+    // A free account now waits for Jimi: he hears about it once.
+    if (done.plan === 'free_code' && approvalOf(done) === 'pending') base.waitUntil(askJimiToApprove(base, done.id));
     const ctx = await accountCtx(base, done);
     const admin = await getAdminAuth(ctx);
     const answer = { slug: done.slug, dashboardUrl: dashboardUrl(base, done.slug) };
@@ -388,13 +493,42 @@ export const routes: Route[] = [
 
   route('PUT', '/platform/admin/accounts/:id', async ({ ctx: base, req, params }) => {
     await requirePlatformAdmin(base, req);
-    const body = await readJson<{ disabled?: unknown }>(req);
-    if (typeof body.disabled !== 'boolean') throw new HttpError(422, 'invalid', 'Send { disabled: true } or { disabled: false }.');
+    const body = await readJson<{ disabled?: unknown; approval?: unknown }>(req);
     const off = body.disabled;
-    const saved = await updateAccount(base, params.id, (a) => ({ ...a, disabledAt: off ? (a.disabledAt ?? base.now().toISOString()) : null }));
+    const approval = body.approval;
+    const validApproval = approval === 'approved' || approval === 'rejected' || approval === 'pending';
+    if ((off !== undefined && typeof off !== 'boolean') || (approval !== undefined && !validApproval) || (off === undefined && approval === undefined)) {
+      throw new HttpError(422, 'invalid', 'Send { disabled: true | false } or { approval: "approved" | "rejected" | "pending" }.');
+    }
+    const at = base.now().toISOString();
+    const saved = await updateAccount(base, params.id, (a) => {
+      const next: Account = { ...a };
+      if (typeof off === 'boolean') next.disabledAt = off ? (a.disabledAt ?? at) : null;
+      if (validApproval && approvalOf(a) !== approval) {
+        next.approval = approval as Account['approval'];
+        next.approvalChangedAt = at;
+      }
+      return next;
+    });
     if (!saved) throw new HttpError(404, 'not_found', 'That account does not exist.');
-    base.log('warn', off ? 'platform: an account was switched off' : 'platform: an account was switched on again', { account: saved.id });
+    if (typeof off === 'boolean') base.log('warn', off ? 'platform: an account was switched off' : 'platform: an account was switched on again', { account: saved.id });
+    if (validApproval) base.log('warn', `platform: an account is now ${approval}`, { account: saved.id });
+    if (approval === 'approved') base.waitUntil(tellOwnerApproved(base, saved.id));
     return json({ account: toRow(base, saved) });
+  }),
+
+  // What a waiting account has put on its page, as text, for Jimi to read before he approves it.
+  route('GET', '/platform/admin/accounts/:id/preview', async ({ ctx: base, req, params }) => {
+    await requirePlatformAdmin(base, req);
+    const account = await getAccount(base, params.id);
+    if (!account) throw new HttpError(404, 'not_found', 'That account does not exist.');
+    const tenant = await accountCtx(base, account);
+    const [site, eventTypes] = await Promise.all([getSite(tenant), listEventTypes(tenant)]);
+    return json({
+      profile: { name: site.profile.name, headline: site.profile.headline, welcome: site.profile.welcome, links: site.profile.links ?? [] },
+      eventTypes: eventTypes.map((e) => ({ title: e.title, description: e.description ?? '', active: e.active, slug: e.slug })),
+      url: `${platformBaseUrl(base)}/${account.slug}`,
+    });
   }),
 
   // ───────────── Stripe ─────────────

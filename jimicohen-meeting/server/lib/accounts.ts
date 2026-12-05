@@ -36,6 +36,16 @@ const DAY_MS = 86_400_000;
 // ───────────────────────── the record ─────────────────────────
 
 export type Plan = 'free_code' | 'active' | 'past_due' | 'canceled' | 'pending';
+export type Approval = 'pending' | 'approved' | 'rejected';
+
+/**
+ * Whether Jimi let the account in. Rejected stays rejected whatever is paid. An active plan counts as
+ * approved (a paid plan approves itself); anything else without an explicit approval is pending.
+ */
+export function approvalOf(a: Pick<Account, 'approval' | 'plan'>): Approval {
+  if (a.approval === 'rejected' || a.approval === 'approved') return a.approval;
+  return a.plan === 'active' ? 'approved' : 'pending';
+}
 
 export interface Account {
   id: string;
@@ -63,6 +73,16 @@ export interface Account {
   disabledAt?: string | null;
   /** the link that proves the address: only a keyed hash of its token is kept */
   verify?: { tokenHash: string; expiresAt: string; sentAt: string } | null;
+  /**
+   * Jimi's say on the account (approvalOf reads it). A free account waits for him; a paid plan approves
+   * itself. Missing on a record made before approval existed: pending, unless the plan is active.
+   */
+  approval?: Approval;
+  approvalChangedAt?: string | null;
+  /** when Jimi was told this account waits for him (he is told once) */
+  approvalRequestedAt?: string | null;
+  /** when the owner was told the account is live (told once) */
+  approvalNoticeSentAt?: string | null;
 }
 
 export const KEYS = {
@@ -347,7 +367,7 @@ export async function consumeVerifyToken(base: Ctx, id: string, token: string): 
 
 // ───────────────────────── open or closed ─────────────────────────
 
-export type ClosedReason = 'unverified' | 'pending' | 'past_due' | 'canceled' | 'off';
+export type ClosedReason = 'unverified' | 'pending' | 'past_due' | 'canceled' | 'off' | 'awaiting_approval' | 'rejected';
 
 /** Words for visitors of a closed account's pages. Plain, no detail about the owner's billing. */
 const VISITOR_WORDS: Record<ClosedReason, string> = {
@@ -356,6 +376,8 @@ const VISITOR_WORDS: Record<ClosedReason, string> = {
   past_due: 'This booking page is closed for now. Please check back soon.',
   canceled: 'This booking page is closed.',
   off: 'This booking page is switched off.',
+  awaiting_approval: 'This page is waiting for approval. Please check back soon.',
+  rejected: 'This booking page is switched off.',
 };
 
 /** Whether an account's public pages are open, and if not, why. The default account is always open. */
@@ -364,13 +386,16 @@ export function accountOpenState(account: Account | 'default', nowMs: number): {
   const closed = (reason: ClosedReason) => ({ open: false as const, reason, message: VISITOR_WORDS[reason] });
   if (account.disabledAt) return closed('off');
   if (!account.verifiedAt) return closed('unverified');
+  const approval = approvalOf(account);
+  if (approval === 'rejected') return closed('rejected');
   switch (account.plan) {
     case 'free_code':
     case 'active':
-      return { open: true };
+      return approval === 'approved' ? { open: true } : closed('awaiting_approval');
     case 'past_due': {
       const since = Date.parse(account.pastDueSince ?? account.planUpdatedAt);
-      return Number.isFinite(since) && nowMs - since <= PAST_DUE_GRACE_DAYS * DAY_MS ? { open: true } : closed('past_due');
+      if (!(Number.isFinite(since) && nowMs - since <= PAST_DUE_GRACE_DAYS * DAY_MS)) return closed('past_due');
+      return approval === 'approved' ? { open: true } : closed('awaiting_approval');
     }
     case 'canceled':
       return closed('canceled');
@@ -422,7 +447,7 @@ export async function forgetPlatformTrees(base: Ctx): Promise<void> {
 
 /** What the account's dashboard shows about its plan. */
 export function publicPlan(base: Ctx, account: Account | 'default', billingReady: boolean): PublicPlan {
-  if (account === 'default') return { isDefault: true, slug: DEFAULT_ACCOUNT_SLUG, plan: 'free_code', open: true, verified: true, trees: 0, treesPerMonth: TREES_PER_MONTH, priceCents: PLAN_PRICE_CENTS, billingReady, hasBilling: false };
+  if (account === 'default') return { isDefault: true, slug: DEFAULT_ACCOUNT_SLUG, plan: 'free_code', open: true, verified: true, approval: 'approved', trees: 0, treesPerMonth: TREES_PER_MONTH, priceCents: PLAN_PRICE_CENTS, billingReady, hasBilling: false };
   const state = accountOpenState(account, base.now().getTime());
   const out: PublicPlan = {
     isDefault: false,
@@ -442,6 +467,7 @@ export function publicPlan(base: Ctx, account: Account | 'default', billingReady
     out.graceEndsAt = new Date(Date.parse(account.pastDueSince) + PAST_DUE_GRACE_DAYS * DAY_MS).toISOString();
   }
   if (account.disabledAt) out.disabled = true;
+  out.approval = approvalOf(account);
   return out;
 }
 
@@ -514,7 +540,9 @@ export async function accountCtx(base: Ctx, account: Account | 'default'): Promi
   // Only an account that proved its email and is not switched off borrows the platform's Google app and
   // sender: an unproven or switched off one could otherwise spend Jimi's sender reputation and Google's
   // 100-user allowance from its dashboard.
-  const lent = account.verifiedAt && !account.disabledAt ? await platformProviders(base) : { overrides: {}, fromEmail: '' };
+  // Nor does an account Jimi has not approved: a free account would otherwise send whatever it likes from
+  // the platform's address to anyone it books (TREEGEN is public).
+  const lent = account.verifiedAt && !account.disabledAt && approvalOf(account) === 'approved' ? await platformProviders(base) : { overrides: {}, fromEmail: '' };
   const embedOrigin = originOf(base.env.embedBaseUrl) || platform;
   const env: Env = {
     ...base.env,
