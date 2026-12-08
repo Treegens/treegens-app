@@ -11,6 +11,7 @@
  */
 import { DateTime, IANAZone } from 'luxon';
 import { bookUrlFor, isSiteView } from '../../shared/brands';
+import { TREE_REMINDER_CALL } from '../../shared/trees';
 import type { Booking, EventType, Host, IanaZone, LocationType, MessageKind, ReminderChannel, SiteSettings } from '../../shared/types';
 import { hmacHex } from './crypto';
 import type { Ctx } from './ctx';
@@ -554,7 +555,7 @@ const INVITEE_CALL: Wording = {
   rescheduled: text(`${CALL_INTRO_INVITEE} Your {{event_name}} has moved to {{datetime_spoken}} your time.`),
   cancelled: text(`${CALL_INTRO_INVITEE} Your {{event_name}} on {{datetime_spoken}} has been cancelled.`),
   reminder: text(
-    `${CALL_INTRO_INVITEE} A quick reminder about your {{event_name}} {{relative_day}} at {{time}} your time. Are you still able to make it?`,
+    `${CALL_INTRO_INVITEE} A quick reminder about your {{event_name}} {{relative_day}} at {{time}} your time. ${TREE_REMINDER_CALL} Are you still able to make it?`,
   ),
   followup: text(`${CALL_INTRO_INVITEE} Thank you for making time for your {{event_name}}.`),
   manage_link: text(`${CALL_INTRO_INVITEE} I am sending you a link to reschedule or cancel your {{event_name}}.`),

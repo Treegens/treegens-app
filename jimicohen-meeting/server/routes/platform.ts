@@ -4,7 +4,7 @@
  * account's context itself where it needs one, so nothing here ever reads an account from a header without
  * checking that account's own session.
  *
- *   GET  /platform/info                     PlatformInfo (treely.si: price, the pledge, trees so far)
+ *   GET  /platform/info                     PlatformInfo (treely.si: the price, whether sign-ups are open)
  *   GET  /platform/slug?name=               { slug, available, problem? }  is an address free
  *   POST /platform/signup                   SignupRequest → 201 SignupResponse, signed in to the new account
  *   POST /platform/verify                   { slug, t } → { slug, dashboardUrl }  the emailed link, used once
@@ -42,7 +42,6 @@ import {
   normalizeSlug,
   PLAN_PRICE_CENTS,
   PLATFORM_NAME,
-  cachedPlatformTrees,
   platformTrees,
   platformView,
   publicPlan,
@@ -50,7 +49,6 @@ import {
   savePlatformSettings,
   slugAvailable,
   slugProblem,
-  TREES_PER_MONTH,
   updateAccount,
   VERIFY_TTL_HOURS,
   type Account,
@@ -63,6 +61,7 @@ import { renderEmailHtml, resendCanGoOut, renderEmailText, sendEmail } from '../
 import { HttpError, json, readJson, readText, route, type Route } from '../lib/http';
 import { getSite, listEventTypes, updateHost, updateSite } from '../lib/repo';
 import { resetAddress } from '../lib/resetEmail';
+import { getTreeTotals } from '../lib/trees';
 import { FieldErrors, cleanText, isEmail, isZone } from '../lib/validate';
 import { MIN_PASSWORD_LENGTH } from './auth';
 
@@ -182,7 +181,7 @@ async function seedAccount(base: Ctx, account: Account, p: { password: string; t
   return admin.passwordVersion;
 }
 
-function toRow(base: Ctx, a: Account): PlatformAccountRow {
+function toRow(base: Ctx, a: Account, trees = 0): PlatformAccountRow {
   return {
     id: a.id,
     name: a.name,
@@ -190,7 +189,7 @@ function toRow(base: Ctx, a: Account): PlatformAccountRow {
     email: a.email,
     plan: a.plan,
     createdAt: a.createdAt,
-    trees: a.trees ?? 0,
+    trees,
     verified: !!a.verifiedAt,
     disabled: !!a.disabledAt,
     url: `${platformBaseUrl(base)}/${a.slug}`,
@@ -308,15 +307,13 @@ export const routes: Route[] = [
   // ───────────── treely.si ─────────────
 
   route('GET', '/platform/info', async ({ ctx: base }) => {
-    const [settings, trees, canEmail] = await Promise.all([getPlatformSettings(base), cachedPlatformTrees(base), platformCanEmail(base)]);
+    const [settings, canEmail] = await Promise.all([getPlatformSettings(base), platformCanEmail(base)]);
     const info: PlatformInfo = {
       name: PLATFORM_NAME,
       signupsOpen: settings.signupsOpen,
       canEmail,
       codeEnabled: settings.freeCode.enabled && settings.freeCode.code.trim() !== '',
       priceCents: PLAN_PRICE_CENTS,
-      treesPerMonth: TREES_PER_MONTH,
-      trees,
     };
     return json(info);
   }),
@@ -404,10 +401,10 @@ export const routes: Route[] = [
   // ───────────── an account's own plan ─────────────
 
   route('GET', '/account/plan', async ({ ctx: base, req }) => {
-    const { account } = await signedInAccount(base, req);
+    const { account, ctx } = await signedInAccount(base, req);
     const fresh = account === 'default' ? 'default' : ((await getAccount(base, account.id)) ?? account);
-    const secrets = await getPlatformSecrets(base);
-    return json(publicPlan(base, fresh, !!secrets.stripeSecretKey));
+    const [secrets, trees] = await Promise.all([getPlatformSecrets(base), getTreeTotals(ctx)]);
+    return json(publicPlan(base, fresh, !!secrets.stripeSecretKey, trees.total));
   }),
 
   route('POST', '/account/checkout', async ({ ctx: base, req }) => {
@@ -488,7 +485,8 @@ export const routes: Route[] = [
   route('GET', '/platform/admin/accounts', async ({ ctx: base, req }) => {
     await requirePlatformAdmin(base, req);
     const accounts = await listAccounts(base);
-    return json({ accounts: accounts.map((a) => toRow(base, a)), trees: await platformTrees(base, accounts) });
+    const { perAccount, ...trees } = await platformTrees(base, accounts);
+    return json({ accounts: accounts.map((a) => toRow(base, a, perAccount[a.id] ?? 0)), trees });
   }),
 
   route('PUT', '/platform/admin/accounts/:id', async ({ ctx: base, req, params }) => {
@@ -514,7 +512,7 @@ export const routes: Route[] = [
     if (typeof off === 'boolean') base.log('warn', off ? 'platform: an account was switched off' : 'platform: an account was switched on again', { account: saved.id });
     if (validApproval) base.log('warn', `platform: an account is now ${approval}`, { account: saved.id });
     if (approval === 'approved') base.waitUntil(tellOwnerApproved(base, saved.id));
-    return json({ account: toRow(base, saved) });
+    return json({ account: toRow(base, saved, (await getTreeTotals(await accountCtx(base, saved))).total) });
   }),
 
   // What a waiting account has put on its page, as text, for Jimi to read before he approves it.

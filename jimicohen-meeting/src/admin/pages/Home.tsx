@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowUpRight, CalendarClock, Check, ChevronRight, CircleCheck, ExternalLink, Plus } from 'lucide-react';
+import { ArrowUpRight, CalendarClock, Check, ChevronRight, CircleCheck, ExternalLink, Plus, Sprout } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import type { AdminBooking, AdminOverview } from '../../../shared/types';
 import { APP_BASE, errorMessage, getOverview } from '../../lib/api';
@@ -93,6 +93,8 @@ export default function Home() {
         <Stats overview={load.status === 'ready' ? load.overview : null} />
       )}
 
+      {load.status === 'ready' ? <Trees trees={load.overview.trees} /> : null}
+
       <div className="adm-home">
         <section className="adm-panel adm-home__upcoming" aria-labelledby="home-upcoming">
           <div className="adm-panel__head">
@@ -143,6 +145,21 @@ function Stats({ overview }: { overview: AdminOverview | null }) {
         </div>
       ))}
     </dl>
+  );
+}
+
+/** One tree for every meeting that was attended (server/lib/trees.ts). */
+function Trees({ trees }: { trees: AdminOverview['trees'] | undefined }) {
+  const total = trees?.total ?? 0;
+  const month = trees?.thisMonth ?? 0;
+  return (
+    <section className="adm-panel adm-trees" aria-label="Trees" data-testid="home-trees">
+      <Sprout size={24} aria-hidden="true" />
+      <p>
+        <strong data-testid="home-trees-total">{total}</strong> {total === 1 ? 'tree' : 'trees'} through your meetings{month > 0 ? `, ${month} this month` : ''}. One for every meeting your guests showed up to, counted a day after it ends. Mark a no-show on a booking and its tree is
+        not counted.
+      </p>
+    </section>
   );
 }
 

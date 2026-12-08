@@ -1,5 +1,6 @@
 /**
- * Plans through Stripe: $9 a month, which plants 90 trees every month.
+ * Plans through Stripe: $9 a month. Trees are not counted here: one is counted for every meeting that was
+ * attended (server/lib/trees.ts), whatever the plan.
  *
  * Starting a plan: the dashboard asks for a Checkout session (mode subscription) for the account's Stripe
  * customer, made once and remembered (stripe-customers/<id> points back at the account). The price is the
@@ -10,19 +11,15 @@
  * minutes old, compared in constant time). Each event is handled once (stripe-events/<id>), every change is
  * a compare-and-swap on the account, and the account an event is for comes from Stripe's own data (the
  * metadata we put on the customer, the subscription and the session, or the customer id), never from the
- * request. An event older than the one that last set the plan does not change it again, and an invoice adds
- * its trees once however often it is reported.
+ * request. An event older than the one that last set the plan does not change it again.
  */
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import {
-  forgetPlatformTrees,
   getAccount,
   getPlatformSecrets,
   isAccountId,
-  monthOf,
   PLAN_PRICE_CENTS,
   PLATFORM_NAME,
-  TREES_PER_MONTH,
   updateAccount,
   type Account,
   type Plan,
@@ -35,7 +32,6 @@ const STRIPE_API = 'https://api.stripe.com/v1';
 const STRIPE_TIMEOUT_MS = 10_000;
 /** How old a signed webhook may be. Stripe's own libraries use five minutes. */
 export const SIGNATURE_TOLERANCE_SEC = 300;
-const KEEP_INVOICES = 36;
 
 const customerKey = (id: string) => `stripe-customers/${id}`;
 const eventKey = (id: string) => `stripe-events/${id}`;
@@ -121,7 +117,7 @@ export async function startCheckout(base: Ctx, account: Account, urls: { success
           currency: 'usd',
           unit_amount: PLAN_PRICE_CENTS,
           recurring: { interval: 'month' },
-          product_data: { name: `${PLATFORM_NAME} plan (plants ${TREES_PER_MONTH} trees every month)` },
+          product_data: { name: `${PLATFORM_NAME} plan (one tree for every meeting that is attended)` },
         },
         quantity: 1,
       };
@@ -290,7 +286,7 @@ function withPlan(a: Account, plan: Plan, event: StripeEvent, nowIso: string): A
   return next;
 }
 
-export type EventOutcome = { handled: true; accountId: string; plan?: Plan; treesAdded?: number } | { handled: false; reason: string };
+export type EventOutcome = { handled: true; accountId: string; plan?: Plan } | { handled: false; reason: string };
 
 /** Applies one verified event. Safe to run twice for the same event. */
 export async function applyStripeEvent(base: Ctx, event: StripeEvent): Promise<EventOutcome> {
@@ -306,9 +302,7 @@ export async function applyStripeEvent(base: Ctx, event: StripeEvent): Promise<E
   const customer = idOf(o.customer);
   if (customer && !account.stripe?.customerId) await base.kv.setJSON(customerKey(customer), { id: account.id });
 
-  let treesAdded = 0;
   const saved = await updateAccount(base, account.id, (a) => {
-    treesAdded = 0;
     let next: Account = { ...a, stripe: { ...a.stripe } };
     if (customer && !next.stripe!.customerId) next.stripe!.customerId = customer;
     switch (event.type) {
@@ -333,29 +327,17 @@ export async function applyStripeEvent(base: Ctx, event: StripeEvent): Promise<E
         if (plan) next = withPlan(next, plan, event, nowIso);
         break;
       }
-      case 'invoice.paid': {
-        const invoice = str(o.id);
-        const counted = next.paidInvoices ?? [];
-        if (invoice && !counted.includes(invoice) && (Number(o.amount_paid) > 0 || o.amount_paid === undefined)) {
-          const month = monthOf(base.now());
-          treesAdded = TREES_PER_MONTH;
-          next.trees = (next.trees ?? 0) + TREES_PER_MONTH;
-          next.treeMonths = { ...next.treeMonths, [month]: (next.treeMonths?.[month] ?? 0) + TREES_PER_MONTH };
-          next.paidInvoices = [...counted, invoice].slice(-KEEP_INVOICES);
-        } else if (invoice && !counted.includes(invoice)) {
-          next.paidInvoices = [...counted, invoice].slice(-KEEP_INVOICES);
-        }
+      case 'invoice.paid':
+        // A paid month keeps the plan running. It adds no trees: those are counted per attended meeting.
         next = withPlan(next, 'active', event, nowIso);
         break;
-      }
       case 'invoice.payment_failed':
         next = withPlan(next, 'past_due', event, nowIso);
         break;
     }
     return next;
   });
-  if (treesAdded > 0) await forgetPlatformTrees(base);
-  return { handled: true, accountId: account.id, ...(saved ? { plan: saved.plan } : {}), treesAdded };
+  return { handled: true, accountId: account.id, ...(saved ? { plan: saved.plan } : {}) };
 }
 
 /** True when this event was handled before. */

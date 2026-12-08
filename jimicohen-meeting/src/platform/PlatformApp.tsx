@@ -1,12 +1,13 @@
 /**
- * treely.si's own pages: the front page (what it is, the price, the trees pledged so far), signing up, the
+ * treely.si's own pages: the front page (what it is, the trees, the reminder call, the price), signing up, the
  * link that proves the email, and "find your page". Everything an account does after that happens on its
  * own pages at treely.si/<name> (the same app as Jimi's, mounted there: src/App.tsx).
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
-import { ArrowRight, BellRing, CalendarCheck2, CircleCheck, Globe, Leaf, MailCheck, Sprout, TreePine, Users } from 'lucide-react';
-import { dollars, normalizeSlug, PLATFORM_NAME, slugProblem } from '../../shared/accounts';
+import { ArrowRight, BellRing, CalendarCheck2, Check, CircleCheck, Globe, Leaf, MailCheck, PhoneCall, Sprout, Users } from 'lucide-react';
+import { dollars, normalizeSlug, PLAN_PRICE_CENTS, PLATFORM_NAME, slugProblem } from '../../shared/accounts';
+import { TREE_PLAN_LINE, TREE_PROMISE, TREE_REMINDER_CALL } from '../../shared/trees';
 import type { PlatformInfo } from '../../shared/types';
 import { ApiFailure, checkSlug, errorMessage, getPlatformInfo, signUp, verifySignup } from '../lib/api';
 import { AdminScope } from '../lib/theme';
@@ -14,6 +15,8 @@ import { detectZone } from '../lib/tz';
 import { Button, ButtonLink, Field, Input, LoadingBlock, cx } from '../ui';
 import { PasswordInput } from '../admin/components/AuthLayout';
 import { Notice } from '../admin/components/Page';
+import { startParallax } from './parallax';
+import { TreelyMark } from './TreelyMark';
 import '../styles/admin.css';
 import '../styles/platform.css';
 
@@ -27,23 +30,13 @@ function useTitle(title: string): void {
   }, [title]);
 }
 
-function Mark({ size = 34 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 64 64" aria-hidden="true">
-      <rect width="64" height="64" rx="15" fill="#143524" />
-      <path d="M32 12 46 34H38l10 14H16l10-14h-8z" fill="#5ede8e" />
-      <rect x="29" y="46" width="6" height="8" rx="2" fill="#f2ede2" />
-    </svg>
-  );
-}
-
-function Shell({ children, wide = false }: { children: ReactNode; wide?: boolean }) {
+function Shell({ children, wide = false, front = false }: { children: ReactNode; wide?: boolean; front?: boolean }) {
   return (
     <AdminScope colorScheme="light">
-      <div className="tp">
-        <header className="tp-top">
+      <div className={cx('tp', front && 'tp--front')}>
+        <header className={cx('tp-top', front && 'tp-top--over')}>
           <a className="tp-top__brand" href="/">
-            <Mark />
+            <TreelyMark />
             <span>{PLATFORM_NAME}</span>
           </a>
           <nav className="tp-top__nav" aria-label="Account">
@@ -55,9 +48,9 @@ function Shell({ children, wide = false }: { children: ReactNode; wide?: boolean
             </a>
           </nav>
         </header>
-        <main className={cx('tp-main', wide && 'tp-main--wide')}>{children}</main>
+        <main className={cx('tp-main', wide && 'tp-main--wide', front && 'tp-main--front')}>{children}</main>
         <footer className="tp-foot">
-          <p>Every paid month plants trees with Treegens.</p>
+          <p>One tree for every meeting people show up to. Planted through Treegens.</p>
         </footer>
       </div>
     </AdminScope>
@@ -77,65 +70,262 @@ function useInfo(): { info: PlatformInfo | null; failed: boolean } {
   return { info, failed };
 }
 
-const number = (n: number): string => new Intl.NumberFormat('en-US').format(n);
-
 // ───────────── the front page ─────────────
 
 const FEATURES = [
   { icon: CalendarCheck2, title: 'Straight into your calendar', text: 'People pick a time that suits them. It lands in Google Calendar with a Meet link.' },
   { icon: Users, title: 'Meet as a team', text: 'Joint meetings only offer the times when everyone is free.' },
-  { icon: BellRing, title: 'Reminders that work', text: 'Emails, texts and even a friendly reminder call, so fewer people forget.' },
+  { icon: BellRing, title: 'Reminders by email and text', text: 'Emails go out a day and an hour before. Texts too, once you connect a Twilio number.' },
   { icon: Globe, title: 'Every time zone', text: 'Your guests see times in their own zone. You never do the sums.' },
 ];
+
+const STEPS = [
+  {
+    title: 'Someone books a time',
+    text: 'Their confirmation says it plainly: show up, and one tree gets planted in your name. Miss the meeting, and it does not.',
+  },
+  {
+    title: 'The meeting happens',
+    text: 'A day after it ends, we count it as attended. If your guest did not come, mark it a no-show in your dashboard and no tree is counted.',
+  },
+  {
+    title: 'We plant the tree',
+    text: 'One tree for that meeting, in the name of the guest who booked it. Trees go in the ground in batches through Treegens, and your dashboard keeps the count.',
+  },
+];
+
+/** The words of the reminder call (server/lib/voice.ts callPhrases), with example names. */
+const CALL_LINES: { who: 'assistant' | 'guest'; text: string }[] = [
+  { who: 'assistant', text: `Hi Sam, this is Ava, an AI assistant calling for Maya Okafor. A quick reminder about your Intro call today at 3:00 PM your time. ${TREE_REMINDER_CALL} Are you still able to make it?` },
+  { who: 'guest', text: 'Yes, I will be there.' },
+  { who: 'assistant', text: 'Wonderful, I have you down as confirmed for today at 3:00 PM. Thank you. To reach Maya, call 415 555 0100. Goodbye.' },
+];
+
+/**
+ * The choice a guest gets on the booking form (src/public/components/DetailsForm.tsx): a phone number, and a
+ * switch for the call. Here it starts off, and it can be tried. Nothing is sent anywhere.
+ */
+function OptInMock() {
+  const [on, setOn] = useState(false);
+  return (
+    <figure className="tp-mock tp-optin" data-testid="call-optin">
+      <figcaption className="tp-mock__cap">On your booking form</figcaption>
+      <div className="tp-optin__field">
+        <span className="tp-optin__label">
+          Phone <em>optional</em>
+        </span>
+        <span className="tp-optin__input" aria-hidden="true">
+          <span className="tp-optin__code">US +1</span>
+          <span>(415) 555 0132</span>
+        </span>
+      </div>
+      <button type="button" role="switch" aria-checked={on} className={cx('tp-optin__switch', on && 'is-on')} onClick={() => setOn((v) => !v)} data-testid="call-optin-switch">
+        <span className="tp-optin__track" aria-hidden="true">
+          <span className="tp-optin__thumb" />
+        </span>
+        <span className="tp-optin__text">
+          <strong>Reminder call from Ava, Maya's AI assistant</strong>
+          <span>A short call before the meeting. You can confirm, reschedule or cancel by voice.</span>
+        </span>
+      </button>
+      <p className="tp-optin__consent" aria-live="polite">
+        {on
+          ? "By adding your number you agree to receive reminder texts and an automated reminder call from Maya's AI assistant about this meeting. Message and data rates may apply."
+          : 'Off means no call. Try the switch: this is what your guest agrees to.'}
+      </p>
+    </figure>
+  );
+}
+
+function CallMock() {
+  return (
+    <figure className="tp-mock tp-callmock" data-testid="call-script">
+      <figcaption className="tp-mock__cap">
+        <PhoneCall size={14} aria-hidden="true" /> What the call says
+      </figcaption>
+      <ol className="tp-callmock__lines" role="list">
+        {CALL_LINES.map((line, i) => (
+          <li key={i} className={cx('tp-callmock__line', `tp-callmock__line--${line.who}`)}>
+            <span className="tp-callmock__who">{line.who === 'assistant' ? 'Ava' : 'Sam'}</span>
+            <span>{line.text}</span>
+          </li>
+        ))}
+      </ol>
+    </figure>
+  );
+}
 
 function Home() {
   useTitle(`${PLATFORM_NAME}: booking pages that plant trees`);
   const { info } = useInfo();
-  const price = dollars(info?.priceCents ?? 900);
-  const perMonth = info?.treesPerMonth ?? 90;
+  const price = dollars(info?.priceCents ?? PLAN_PRICE_CENTS);
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => (root.current ? startParallax(root.current) : undefined), []);
   return (
-    <Shell wide>
-      <section className="tp-hero">
-        <p className="tp-eyebrow">
-          <Sprout size={16} aria-hidden="true" /> Scheduling with roots
-        </p>
-        <h1 className="tp-hero__title">Booking pages that plant trees</h1>
-        <p className="tp-hero__lead">Share one link. People pick a time that works, and it goes straight into your calendar. A simple alternative to Calendly.</p>
-        <div className="tp-hero__actions">
-          <ButtonLink href="/signup" variant="primary" size="lg" iconRight={<ArrowRight size={18} />}>
-            Sign up
-          </ButtonLink>
-        </div>
-      </section>
-
-      <section className="tp-pledge" aria-labelledby="tp-pledge">
-        <div className="tp-pledge__price">
-          <h2 id="tp-pledge" className="tp-pledge__title">
-            {price} a month, which plants {perMonth} trees every month
-          </h2>
-          <p>Have a code? Enter it when you sign up and your page is free.</p>
-        </div>
-        <div className="tp-count" role="status" aria-live="polite">
-          <TreePine size={28} aria-hidden="true" />
-          <div>
-            <p className="tp-count__number" data-testid="trees-this-month">
-              {info ? number(info.trees.thisMonth) : '…'}
-            </p>
-            <p className="tp-count__label">trees pledged this month</p>
-            {info && info.trees.total > 0 ? <p className="tp-count__sub">{number(info.trees.total)} pledged so far</p> : null}
+    <Shell wide front>
+      <div ref={root} className="tp-front">
+        <section className="tp-hero" data-parallax-section>
+          {/* The clock face of the mark, large and far away: it drifts slower than the words. */}
+          <div className="tp-hero__sky" data-parallax-scroll="0.35" aria-hidden="true">
+            <svg viewBox="0 0 800 800" focusable="false">
+              <circle cx="400" cy="400" r="300" fill="none" stroke="#f2ede2" strokeOpacity=".1" strokeWidth="2" />
+              <circle cx="400" cy="400" r="210" fill="none" stroke="#f2ede2" strokeOpacity=".07" strokeWidth="2" />
+              <g fill="#f2ede2" fillOpacity=".4">
+                <circle cx="400" cy="100" r="6" />
+                <circle cx="700" cy="400" r="6" />
+              </g>
+            </svg>
           </div>
-        </div>
-      </section>
+          <div className="tp-wrap tp-hero__grid">
+            <div className="tp-hero__copy">
+              <p className="tp-eyebrow tp-eyebrow--light">
+                <Sprout size={16} aria-hidden="true" /> Scheduling with roots
+              </p>
+              <h1 className="tp-hero__title">
+                Booking pages that <em>plant trees</em>
+              </h1>
+              <p className="tp-hero__lead">Share one link. People pick a time that works, and it goes straight into your calendar. For every meeting they show up to, we plant one tree.</p>
+              <div className="tp-hero__actions">
+                <a className="tp-btn tp-btn--leaf" href="/signup">
+                  Make your booking page <ArrowRight size={18} aria-hidden="true" />
+                </a>
+                <a className="tp-btn tp-btn--ghost" href="#impact">
+                  How the trees work
+                </a>
+              </div>
+              <p className="tp-hero__note">{price} a month. Free with a code. A simple alternative to Calendly.</p>
+            </div>
+            {/* Nearer than the words: it moves a little faster. */}
+            <figure className="tp-hero__card" data-parallax="-36" aria-label="Example: what your guest sees after booking">
+              <div className="tp-ticket" aria-hidden="true">
+                <p className="tp-ticket__state">
+                  <CircleCheck size={16} /> You're booked
+                </p>
+                <p className="tp-ticket__title">Intro call with Maya</p>
+                <p className="tp-ticket__when">Thursday, 3:00 to 3:15 PM</p>
+                <p className="tp-ticket__tree">
+                  <Sprout size={18} />
+                  <span>{TREE_PROMISE}</span>
+                </p>
+              </div>
+            </figure>
+          </div>
+        </section>
 
-      <section className="tp-features" aria-label="What you get">
-        {FEATURES.map((f) => (
-          <article className="tp-feature" key={f.title}>
-            <f.icon size={22} aria-hidden="true" />
-            <h3>{f.title}</h3>
-            <p>{f.text}</p>
-          </article>
-        ))}
-      </section>
+        <section className="tp-pledge" id="impact" aria-labelledby="tp-pledge" data-testid="impact" data-grow>
+          <div className="tp-wrap tp-pledge__grid">
+            {/* Stays in view while the steps move past it. */}
+            <div className="tp-pledge__pin">
+              <TreelyMark size={112} grow className="tp-pledge__mark" />
+              <p className="tp-eyebrow">The deal</p>
+              <h2 id="tp-pledge" className="tp-pledge__title">
+                For every meeting your guests show up to, we plant one tree
+              </h2>
+              <p className="tp-pledge__lead">Not for every booking. For every meeting that really happens. It gives your guests a reason to show up.</p>
+            </div>
+            <div className="tp-pledge__flow">
+              <ol className="tp-steps" role="list">
+                {STEPS.map((step, i) => (
+                  <li className="tp-step" key={step.title}>
+                    <span className="tp-step__n" aria-hidden="true">
+                      {i + 1}
+                    </span>
+                    <h3>{step.title}</h3>
+                    <p>{step.text}</p>
+                  </li>
+                ))}
+              </ol>
+              <div className="tp-price" data-testid="price">
+                <p className="tp-price__amount">
+                  {price} <span>a month</span>
+                </p>
+                <p className="tp-price__text">Have a code? Enter it when you sign up and your page is free. Paid or free, every meeting your guests show up to counts for a tree.</p>
+                <a className="tp-btn tp-btn--leaf" href="/signup">
+                  Sign up <ArrowRight size={18} aria-hidden="true" />
+                </a>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section className="tp-call" id="reminder-call" aria-labelledby="tp-call" data-testid="reminder-call" data-parallax-section>
+          <div className="tp-call__rings" data-parallax="60" aria-hidden="true" />
+          <div className="tp-wrap tp-call__grid">
+            <div className="tp-call__copy">
+              <p className="tp-eyebrow tp-eyebrow--light">
+                <PhoneCall size={16} aria-hidden="true" /> AI reminder call
+              </p>
+              <h2 id="tp-call" className="tp-call__title">
+                A call from an AI assistant, about 5 minutes before
+              </h2>
+              <p className="tp-call__lead">
+                If your guest asks for it, an AI assistant rings them just before the meeting starts. It says who it is calling for and when the meeting is. Your guest can say they are coming, ask for a link to pick a new time,
+                or cancel, just by talking.
+              </p>
+              <ul className="tp-call__facts" role="list">
+                <li>
+                  <Check size={18} aria-hidden="true" />
+                  <span>
+                    <strong>Only if your guest says yes.</strong> They add a phone number and agree to the call on the booking form. No number or no yes means no call.
+                  </span>
+                </li>
+                <li>
+                  <Check size={18} aria-hidden="true" />
+                  <span>
+                    <strong>About 5 minutes before.</strong> We check for calls that are due every 2 minutes, so the phone rings between 5 and 3 minutes before the start. Never once the meeting has begun.
+                  </span>
+                </li>
+                <li>
+                  <Check size={18} aria-hidden="true" />
+                  <span>
+                    <strong>You connect the phone line.</strong> Calls go out once you add your own Twilio number, and a number guests can call back, in your dashboard. Until then no call is offered or made.
+                  </span>
+                </li>
+                <li>
+                  <Check size={18} aria-hidden="true" />
+                  <span>
+                    <strong>You stay in charge.</strong> New meeting types start with the call 5 minutes before. Move it, switch it off, or set the hours of the day calls may ring.
+                  </span>
+                </li>
+              </ul>
+            </div>
+            <div className="tp-call__mocks" data-parallax="-28">
+              <OptInMock />
+              <CallMock />
+            </div>
+          </div>
+        </section>
+
+        <section className="tp-more" aria-labelledby="tp-more">
+          <div className="tp-wrap">
+            <h2 id="tp-more" className="tp-more__title">
+              And the things a booking page should just do
+            </h2>
+            <div className="tp-features">
+              {FEATURES.map((f) => (
+                <article className="tp-feature" key={f.title}>
+                  <f.icon size={22} aria-hidden="true" />
+                  <h3>{f.title}</h3>
+                  <p>{f.text}</p>
+                </article>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        <section className="tp-end" aria-labelledby="tp-end">
+          <div className="tp-wrap tp-end__inner">
+            <TreelyMark size={56} />
+            <h2 id="tp-end" className="tp-end__title">
+              Give people a reason to show up
+            </h2>
+            <p className="tp-end__text">{price} a month, or free with a code. Your page is ready in a few minutes.</p>
+            <a className="tp-btn tp-btn--forest" href="/signup">
+              Make your booking page <ArrowRight size={18} aria-hidden="true" />
+            </a>
+          </div>
+        </section>
+      </div>
     </Shell>
   );
 }
@@ -228,7 +418,7 @@ function Signup() {
           <p className="tp-card__text">
             We sent a link to <strong>{email.trim()}</strong>. Open it to confirm your address, and your page at {HOST}/{done.slug} opens.
           </p>
-          <p className="tp-card__text">{done.free ? 'Your code worked: your page is free.' : `After that, start your plan from your dashboard: ${dollars(info?.priceCents ?? 900)} a month, which plants ${info?.treesPerMonth ?? 90} trees every month.`}</p>
+          <p className="tp-card__text">{done.free ? 'Your code worked: your page is free.' : `After that, start your plan from your dashboard: ${dollars(info?.priceCents ?? PLAN_PRICE_CENTS)} a month. ${TREE_PLAN_LINE}`}</p>
           <ButtonLink href={`/${done.slug}/admin`} variant="secondary" size="lg" block iconRight={<ArrowRight size={18} />}>
             Open my dashboard
           </ButtonLink>
@@ -279,7 +469,7 @@ function Signup() {
         <p className="adm-auth__eyebrow">Sign up</p>
         <h1 className="adm-auth__title">Make your booking page</h1>
         <p className="adm-auth__desc">
-          Free with a code. Otherwise {dollars(info?.priceCents ?? 900)} a month, which plants {info?.treesPerMonth ?? 90} trees every month.
+          Free with a code. Otherwise {dollars(info?.priceCents ?? PLAN_PRICE_CENTS)} a month. {TREE_PLAN_LINE}
         </p>
         <form className="adm-auth__fields" onSubmit={submit} noValidate>
           {formError ? <Notice tone="danger">{formError}</Notice> : null}

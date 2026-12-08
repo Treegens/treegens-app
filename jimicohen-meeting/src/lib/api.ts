@@ -38,6 +38,7 @@ import type {
   IntegrationsUpdate,
   PlatformAccountRow,
   PlatformInfo,
+  PlatformTrees,
   PlatformSettingsView,
   PublicBooking,
   PublicEventResponse,
@@ -630,7 +631,7 @@ export const GOOGLE_RETURN_PARAMS = ['google', 'reason', 'zone', 'gresult', 'gac
 
 // ═════════════════════════════ the platform (treely.si) ═════════════════════════════
 
-/** GET /platform/info: the price, the pledge, trees so far, whether sign-ups are open. */
+/** GET /platform/info: the price, whether sign-ups are open. */
 export function getPlatformInfo(opts?: CallOptions): Promise<PlatformInfo> {
   return request('GET', '/platform/info', { ...opts, noAccount: true });
 }
@@ -687,7 +688,7 @@ export function savePlatformAdmin(update: PlatformAdminUpdate): Promise<Platform
 }
 
 /** GET /platform/admin/accounts */
-export function getPlatformAccounts(opts?: CallOptions): Promise<{ accounts: PlatformAccountRow[]; trees: PlatformInfo['trees'] }> {
+export function getPlatformAccounts(opts?: CallOptions): Promise<{ accounts: PlatformAccountRow[]; trees: PlatformTrees }> {
   return request('GET', '/platform/admin/accounts', { ...opts, noAccount: true });
 }
 

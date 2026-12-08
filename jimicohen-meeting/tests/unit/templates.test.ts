@@ -472,7 +472,7 @@ describe('defaultMessage', () => {
   it('opens the reminder call by saying it is an AI and why it is calling', () => {
     const line = renderTemplate(defaultMessage('reminder', 'call', 'invitee').body, varsFor('invitee'));
     expect(line).toBe(
-      'Hi Alexandria, this is Ava, an AI assistant calling for Jimi Cohen. A quick reminder about your Quarterly partnership review today at 2:30 PM your time. Are you still able to make it?',
+      'Hi Alexandria, this is Ava, an AI assistant calling for Jimi Cohen. A quick reminder about your Quarterly partnership review today at 2:30 PM your time. When you show up, a tree gets planted in your name. Are you still able to make it?',
     );
   });
 

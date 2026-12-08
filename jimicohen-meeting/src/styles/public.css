@@ -2348,6 +2348,37 @@ a.pf__credit:hover {
   white-space: pre-line;
 }
 
+/* The tree line: on the confirmation, and on the booking's own page (BookingManage). */
+.bw-tree {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  margin-top: var(--m-gap);
+  padding: 12px 14px;
+  border: var(--m-border-width) solid var(--m-hairline);
+  border-radius: var(--m-radius-xs);
+  background: var(--m-primary-soft, var(--m-accent-soft));
+  color: var(--m-text);
+  font-size: var(--m-text-sm);
+  line-height: 1.5;
+  text-align: start;
+}
+
+.bw-tree svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--m-primary-text, var(--m-accent-text));
+}
+
+.bw-tree--planted {
+  font-weight: 550;
+}
+
+.bm__card > .bw-tree {
+  margin-top: 0;
+}
+
 .bw-done__notelabel {
   margin-bottom: 2px;
   color: var(--m-accent-text);

@@ -475,24 +475,57 @@ describe('a paid plan', () => {
     expect(await ctx.kv.list('stripe-events/')).toEqual([]);
   });
 
-  it('counts 90 trees for every paid month, once per invoice however often Stripe sends it', async () => {
+  it('a paid invoice keeps the plan running and adds no trees, however many months are paid', async () => {
     const ctx = platform();
     await setStripe(ctx, await jimi(ctx));
     const owner = await verified(ctx, { slug: 'payer' });
     await owner.call('POST', '/account/checkout', { account: 'payer', body: {} });
     let account = (await accountBySlug(ctx, 'payer')) as Account;
     expect((await webhook(ctx, invoicePaid('evt_1', account, 'in_1'))).status).toBe(200);
-    // The same event again, and the same invoice in another event: nothing more.
     expect(await (await webhook(ctx, invoicePaid('evt_1', account, 'in_1'))).json()).toEqual({ received: true, duplicate: true });
-    expect((await webhook(ctx, invoicePaid('evt_1b', account, 'in_1'))).status).toBe(200);
-    account = (await getAccount(ctx, account.id))!;
-    expect(account).toMatchObject({ plan: 'active', trees: 90, treeMonths: { '2026-11': 90 } });
-    // The next month.
     ctx.clock.set('2026-12-01T09:00:00.000Z');
-    await webhook(ctx, invoicePaid('evt_2', account, 'in_2'));
-    expect((await owner.json('GET', '/account/plan', { account: 'payer' })).body).toMatchObject({ trees: 180 });
+    expect((await webhook(ctx, invoicePaid('evt_2', account, 'in_2'))).status).toBe(200);
+    account = (await getAccount(ctx, account.id))!;
+    expect(account).toMatchObject({ plan: 'active', trees: 0 });
+    expect(account.treeMonths).toBeUndefined();
+    expect(account.paidInvoices).toBeUndefined();
+    expect((await owner.json('GET', '/account/plan', { account: 'payer' })).body).toMatchObject({ plan: 'active', trees: 0 });
+    expect((await owner.json('GET', '/account/plan', { account: 'payer' })).body).not.toHaveProperty('treesPerMonth');
+    // The front page is told the price, and nothing about trees: it shows no counter any more.
     const info = await new Client(ctx).json('GET', '/platform/info');
-    expect(info.body).toMatchObject({ priceCents: 900, treesPerMonth: 90, trees: { total: 180, thisMonth: 90, payingAccounts: 1 } });
+    expect(info.body).toEqual({ name: 'Treely', signupsOpen: true, canEmail: expect.any(Boolean), codeEnabled: true, priceCents: 900 });
+  });
+
+  it('counts one tree per attended meeting: for the account, for Jimi, and in the total on the Platform page', async () => {
+    const ctx = platform();
+    const admin = await jimi(ctx);
+    await setStripe(ctx, admin);
+    const owner = await verified(ctx, { slug: 'payer' });
+    await owner.call('POST', '/account/checkout', { account: 'payer', body: {} });
+    const account = (await accountBySlug(ctx, 'payer')) as Account;
+    await webhook(ctx, invoicePaid('evt_1', account, 'in_1'));
+    // What the old plan pledged stays on the record, and is told apart from the trees of meetings.
+    await updateAccount(ctx, account.id, (a) => ({ ...a, trees: 180 }));
+
+    // The first scheduled run starts the count on both accounts.
+    await runPlatformScheduled(ctx, { stepWaitMs: 0 });
+    expect((await book(new Client(ctx), 'payer')).status).toBe(201);
+    expect((await new Client(ctx, 'https://jimicohen.com').json('POST', '/public/bookings', { body: { slug: 'intro', start: WED_14, durationMin: 15, name: 'Alan Turing', email: 'alan@example.com', timezone: 'UTC', elapsedMs: 5200 } })).status).toBe(201);
+    await ctx.settle();
+
+    // The day of the meetings: nothing yet. A day after they ended: one tree each.
+    ctx.clock.set('2026-11-18T20:00:00.000Z');
+    await runPlatformScheduled(ctx, { stepWaitMs: 0 });
+    expect((await owner.json('GET', '/account/plan', { account: 'payer' })).body).toMatchObject({ trees: 0 });
+    ctx.clock.set('2026-11-19T14:16:00.000Z');
+    await runPlatformScheduled(ctx, { stepWaitMs: 0 });
+    await runPlatformScheduled(ctx, { stepWaitMs: 0 });
+
+    expect((await owner.json('GET', '/account/plan', { account: 'payer' })).body).toMatchObject({ trees: 1 });
+    expect((await admin.json<{ trees: { total: number } }>('GET', '/admin/overview')).body.trees).toEqual({ total: 1, thisMonth: 1 });
+    const listed = await admin.json<{ accounts: { slug: string; trees: number }[]; trees: Record<string, number> }>('GET', '/platform/admin/accounts');
+    expect(listed.body.trees).toEqual({ total: 2, thisMonth: 2, pledgedBefore: 180 });
+    expect(listed.body.accounts.map((a) => [a.slug, a.trees])).toEqual([['payer', 1]]);
   });
 
   it('gives a failed payment 7 days, closes the pages after, and reopens them when paid', async () => {

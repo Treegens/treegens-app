@@ -7,6 +7,7 @@ import { useEffect, useState } from 'react';
 import { ArrowRight } from 'lucide-react';
 import { Link, useLocation } from 'react-router-dom';
 import { dollars } from '../../../shared/accounts';
+import { TREE_PLAN_LINE } from '../../../shared/trees';
 import type { PublicPlan } from '../../../shared/types';
 import { getPlan } from '../../lib/api';
 
@@ -16,7 +17,7 @@ function words(plan: PublicPlan): { text: string; action: string } | null {
   if (plan.approval === 'rejected') return { text: 'This account is switched off, so your booking page is closed.', action: 'See why' };
   // Only free accounts wait for approval: a paid plan approves itself.
   if (plan.plan === 'free_code' && plan.approval === 'pending') return { text: "Your account is waiting for approval. We'll email you when it's live.", action: 'See your plan' };
-  if (plan.plan === 'pending') return { text: `Start your plan: ${dollars(plan.priceCents)} a month, which plants ${plan.treesPerMonth} trees every month.`, action: 'Start my plan' };
+  if (plan.plan === 'pending') return { text: `Start your plan: ${dollars(plan.priceCents)} a month. ${TREE_PLAN_LINE}`, action: 'Start my plan' };
   if (plan.plan === 'canceled') return { text: 'Your plan has ended, so your booking page is closed.', action: 'Start it again' };
   if (plan.plan === 'past_due') return { text: plan.open ? 'Your last payment did not go through. Please update your card.' : 'Your booking page is closed until your payment goes through.', action: 'Manage billing' };
   return null;

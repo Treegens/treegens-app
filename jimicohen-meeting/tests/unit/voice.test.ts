@@ -381,7 +381,7 @@ describe('the spoken script', () => {
   it('opens by saying who is calling, that it is an AI assistant, who is responsible in full, and why', async () => {
     const p = callPhrases(await script(), Date.parse(NOW));
     expect(p.greeting).toBe(
-      'Hi Sam, this is Ava, an AI assistant calling for Jimi Cohen. A quick reminder about your Intro call today at 3:30 PM your time. Are you still able to make it?',
+      'Hi Sam, this is Ava, an AI assistant calling for Jimi Cohen. A quick reminder about your Intro call today at 3:30 PM your time. When you show up, a tree gets planted in your name. Are you still able to make it?',
     );
     const firstSentence = p.greeting.split('. ')[0];
     expect(firstSentence).toContain('this is Ava');
@@ -941,7 +941,7 @@ describe('start', () => {
     // A beat of silence first, so a "Hello?" at pickup does not talk over the greeting.
     expect(start.xml).toContain('<Response><Pause length="1"/><Gather ');
     expect(said(start.xml)).toBe(
-      'Hi Sam, this is Ava, an AI assistant calling for Jimi Cohen. A quick reminder about your Intro call today at 3:30 PM your time. Are you still able to make it?',
+      'Hi Sam, this is Ava, an AI assistant calling for Jimi Cohen. A quick reminder about your Intro call today at 3:30 PM your time. When you show up, a tree gets planted in your name. Are you still able to make it?',
     );
     const call = await record(ctx, callId);
     expect(call.status).toBe('in_progress');
@@ -1413,7 +1413,8 @@ describe('status', () => {
     expect(enqueue).not.toHaveBeenCalled();
     expect(await record(ctx, callId)).toMatchObject({ status: 'completed', outcome: 'confirmed', ended: true, durationSec: 27 });
     expect(callTranscript(await record(ctx, callId))).toBe(
-      `Ava: Hi Sam, this is Ava, an AI assistant calling for Jimi Cohen. A quick reminder about your Intro call today at 3:30 PM your time. Are you still able to make it? | Sam: Yes, I'll be there | Ava: Wonderful, I have you down as confirmed for today at 3:30 PM. Thank you. ${REACH} Goodbye.`,
+      // The compact transcript keeps the first 160 characters of a turn, cut at a sentence: the greeting's last two sentences fall away.
+      `Ava: Hi Sam, this is Ava, an AI assistant calling for Jimi Cohen. A quick reminder about your Intro call today at 3:30 PM your time. | Sam: Yes, I'll be there | Ava: Wonderful, I have you down as confirmed for today at 3:30 PM. Thank you. ${REACH} Goodbye.`,
     );
   });
 

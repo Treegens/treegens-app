@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { RefObject } from 'react';
-import { ArrowRight } from 'lucide-react';
+import { ArrowRight, Sprout } from 'lucide-react';
+import { TREE_PROMISE } from '../../../shared/trees';
 import type { PublicBooking, PublicSite } from '../../../shared/types';
 import { appUrl } from '../../lib/api';
 import { AppLink } from '../../lib/links';
@@ -141,6 +142,12 @@ export function Confirmation({ site, booking, manageToken, zone, hour12, locale,
         <p className="bw-done__event">{booking.eventTitle}</p>
         <BookingFacts booking={booking} zone={zone} hour12={hour12} locale={locale} />
       </div>
+
+      {/* Why turning up counts: one tree for every meeting that is attended. */}
+      <p className="bw-tree" data-testid="tree-promise">
+        <Sprout size={18} aria-hidden="true" />
+        <span>{TREE_PROMISE}</span>
+      </p>
 
       {note.length ? (
         <div className="bw-done__note">

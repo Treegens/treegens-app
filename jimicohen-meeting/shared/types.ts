@@ -314,6 +314,13 @@ export interface Booking {
    */
   inviteVia?: 'google' | 'file';
   attendance: { confirmedAt?: ISODateTime; confirmedVia?: 'call' | 'sms' | 'link'; noShow?: boolean };
+  /**
+   * The tree for this meeting (server/lib/trees.ts): one is counted 24 hours after an attended meeting ends,
+   * and taken back when the host marks a no-show later. `counted` says which of the two is true now, `month`
+   * the calendar month (UTC) it was counted in, `op` the change's id in the account's tally, and `pending`
+   * that the tally may not have it yet. Absent: no tree was ever counted.
+   */
+  tree?: { counted: boolean; at: ISODateTime; month: string; op: string; pending?: boolean } | null;
   cancellation?: {
     at: ISODateTime;
     by: 'invitee' | 'host' | 'assistant';
@@ -649,6 +656,8 @@ export interface PublicBooking {
   cancellation?: { at: ISODateTime; by: string; reason?: string; byName?: string } | null;
   rescheduledFromStart?: ISODateTime | null;
   attendanceConfirmed: boolean;
+  /** a tree was counted for this meeting: it was attended (server/lib/trees.ts) */
+  treePlanted?: boolean;
   /** 'paused': the meeting cannot be moved because its event type is paused (canReschedule is false then) */
   rescheduleBlocked?: 'paused';
   /** the signed-in owner opened the page from a host's link: the page then has the dashboard's rights (see the public routes) */
@@ -887,6 +896,8 @@ export interface AdminBookingsResponse {
 export interface AdminOverview {
   upcoming: AdminBooking[]; // next 8
   stats: { upcomingCount: number; last30Count: number; cancelledLast30: number; confirmedByAssistant: number };
+  /** trees counted for this account's attended meetings: all of them, and this calendar month's */
+  trees: { total: number; thisMonth: number };
   checklist: { key: string; label: string; done: boolean; href: string }[];
   /**
    * tone: 'danger' for what stops bookings reaching anyone (shown first, in red); warnings otherwise.
@@ -971,9 +982,8 @@ export interface PublicPlan {
   approval?: 'pending' | 'approved' | 'rejected';
   verified: boolean;
   email?: string;
-  /** trees pledged so far */
+  /** trees counted for this account's attended meetings (server/lib/trees.ts) */
   trees: number;
-  treesPerMonth: number;
   priceCents: number;
   /** the platform has its Stripe keys, so a plan can be started */
   billingReady: boolean;
@@ -991,8 +1001,16 @@ export interface PlatformInfo {
   canEmail: boolean;
   codeEnabled: boolean;
   priceCents: number;
-  treesPerMonth: number;
-  trees: { total: number; thisMonth: number; payingAccounts: number };
+}
+
+/**
+ * GET /platform/admin/accounts: trees counted for attended meetings on every account together (Jimi's
+ * included), and what paid months pledged under the old plan (90 a month, no longer added to).
+ */
+export interface PlatformTrees {
+  total: number;
+  thisMonth: number;
+  pledgedBefore: number;
 }
 
 export interface SignupRequest {
@@ -1029,6 +1047,7 @@ export interface PlatformAccountRow {
   email: string;
   plan: AccountPlan;
   createdAt: string;
+  /** trees counted for this account's attended meetings */
   trees: number;
   verified: boolean;
   disabled: boolean;

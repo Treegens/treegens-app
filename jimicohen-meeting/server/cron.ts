@@ -1,5 +1,6 @@
 /**
- * What the scheduled function does every two minutes: send everything that is due, then, at most
+ * What the scheduled function does every two minutes: send everything that is due, count a tree for every
+ * meeting that was attended, then, at most
  * every half hour, housekeeping, and last, on every run, removing rate limit counters whose window is
  * over. Each housekeeping step stands alone: one that fails is logged and reported in the summary,
  * and the others still run. The run as a whole never fails because of them.
@@ -15,6 +16,7 @@ import { runDueJobs } from './lib/jobs';
 import { KEYS, PRUNE_BUDGET_MS, PRUNE_LIMIT_PER_PREFIX, cacheGet, cacheSet, listHosts, pruneEphemeral } from './lib/repo';
 import { runAssistantModelMove, runOpenHoursMove, runOwnerAllDayMove, runShortLinkMove, runZoneFollowsDeviceMove } from './lib/seed';
 import { DAY_MS } from './lib/time';
+import { countAttendedTrees } from './lib/trees';
 
 const HOUSEKEEPING_MARK = 'housekeeping-ran';
 const HOUSEKEEPING_EVERY_SEC = 30 * 60;
@@ -241,6 +243,8 @@ export async function runScheduled(ctx: Ctx, opts?: ScheduledRunOptions): Promis
   const deadlineMs = typeof opts?.deadlineMs === 'number' && Number.isFinite(opts.deadlineMs) ? opts.deadlineMs : startedMs + RUN_DEADLINE_MS;
   const jobsBudget = Math.min(due ? JOBS_BUDGET_WITH_HOUSEKEEPING_MS : JOBS_BUDGET_MS, opts?.jobsBudgetMs ?? Infinity, Math.max(0, deadlineMs - startedMs));
   summary.jobs = await step(ctx, 'running the due jobs', () => runDueJobs(ctx, { budgetMs: jobsBudget }));
+  // One tree for every meeting that was attended (server/lib/trees.ts). Most runs read one small record.
+  summary.trees = await step(ctx, 'counting the trees', () => countAttendedTrees(ctx, deadlineMs - PRUNE_GRACE_MS));
 
   if (!due) {
     summary.housekeeping = unreadable ? 'skipped' : 'not_due';

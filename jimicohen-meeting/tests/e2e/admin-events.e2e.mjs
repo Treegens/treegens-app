@@ -296,10 +296,11 @@ export default defineSuite('admin-events', { mockCreds: true }, async (t) => {
       phone: 'required',
       reminders: [
         { enabled: true, channel: 'email', audience: 'invitee', trigger: 'before_start', offsetMinutes: 1440, subject: 'Tomorrow: {{event_name}}', body: 'Hi {{invitee_first_name}}, see you at {{time}}.' },
-        { enabled: true, channel: 'call', audience: 'invitee', trigger: 'before_start', offsetMinutes: 120 },
         { enabled: false, channel: 'email', audience: 'invitee', trigger: 'before_start', offsetMinutes: 60 },
         { enabled: true, channel: 'call', audience: 'invitee', trigger: 'before_start', offsetMinutes: 60 },
         { enabled: true, channel: 'sms', audience: 'invitee', trigger: 'before_start', offsetMinutes: 30, body: 'See you soon, {{invitee_first_name}}' },
+        // The call a new meeting type starts with: 5 minutes before.
+        { enabled: true, channel: 'call', audience: 'invitee', trigger: 'before_start', offsetMinutes: 5 },
         { enabled: true, channel: 'email', audience: 'host', trigger: 'after_end', offsetMinutes: 120 },
       ],
       confirmation: { message: 'Thank you. I will send an agenda the day before.', redirectUrl: 'https://example.com/thanks' },
@@ -316,7 +317,7 @@ export default defineSuite('admin-events', { mockCreds: true }, async (t) => {
       s.expect(stored.reminders.length, 'number of reminders').toBe(expected.reminders.length);
       s.expect(stored.questions.length, 'number of questions').toBe(expected.questions.length);
       // Wording that was not written stays empty, so the standard text is used.
-      s.expect(stored.reminders[1].body ?? '', 'body of the call rule').toBe('');
+      s.expect(stored.reminders[4].body ?? '', 'body of the call rule').toBe('');
       s.expect(stored.reminders[5].subject ?? '', 'subject of the host follow-up').toBe('');
       s.expect(stored.coverAssetId, 'the cover image').toBe(eventCover);
     });
@@ -381,10 +382,10 @@ export default defineSuite('admin-events', { mockCreds: true }, async (t) => {
       const sentences = await panel.locator('ul.adm-rules .adm-rule__sentence').allTextContents();
       s.expect(sentences, 'reminders on the page').toEqual([
         'Email the invitee 24 hours before',
-        'AI assistant calls the invitee 2 hours before',
         'Email the invitee 1 hour before',
         'AI assistant calls the invitee 1 hour before',
         'Text the invitee 30 minutes before',
+        'AI assistant calls the invitee 5 minutes before',
         'Email the hosts 2 hours after it ends',
       ]);
       s.expect(await panel.getByRole('switch', { name: 'Email the invitee 1 hour before: on' }).getAttribute('aria-checked'), 'the switched-off reminder').toBe('false');

@@ -87,13 +87,31 @@ export function addDays(day, n) {
  * through the real routes, and mail goes out through the real provider path (a from address is
  * set, so nothing falls back to the development shortcut). Returns the owner's dashboard page.
  */
-export async function prepare(s, { clock = MONDAY, zone = 'Europe/London', google = OWNER_GOOGLE, fromEmail = FROM_EMAIL, connect = true } = {}) {
+/**
+ * Gives every meeting type the reminders meetings had before the call moved to 5 minutes before: the call two
+ * hours before the start. Jimi's own meetings were saved with these and keep them (only new meeting types
+ * get the new default), and the scenarios about the call's conversation and its calling hours play that account.
+ */
+export const CALL_TWO_HOURS_BEFORE = [
+  { id: 'rem_email_24h', enabled: true, channel: 'email', audience: 'invitee', trigger: 'before_start', offsetMinutes: 1440 },
+  { id: 'rem_call_2h', enabled: true, channel: 'call', audience: 'invitee', trigger: 'before_start', offsetMinutes: 120 },
+  { id: 'rem_email_1h', enabled: true, channel: 'email', audience: 'invitee', trigger: 'before_start', offsetMinutes: 60 },
+  { id: 'rem_sms_15m', enabled: true, channel: 'sms', audience: 'invitee', trigger: 'before_start', offsetMinutes: 15 },
+];
+
+export async function callTwoHoursBefore(s) {
+  const { eventTypes } = await s.apiOk('GET', '/admin/bootstrap');
+  for (const et of eventTypes) await s.apiOk('PUT', `/admin/event-types/${et.id}`, { body: { reminders: CALL_TWO_HOURS_BEFORE } });
+}
+
+export async function prepare(s, { clock = MONDAY, zone = 'Europe/London', google = OWNER_GOOGLE, fromEmail = FROM_EMAIL, connect = true, savedCallRule = false } = {}) {
   await s.reset();
   await s.setClock(clock);
   await s.setupAdmin({ timezone: zone });
   if (fromEmail) await s.apiOk('PUT', '/admin/site', { body: { email: { fromEmail } } });
   // Without a callback number no reminder call is placed (server/lib/voice.ts usableCallbackNumber).
   await s.apiOk('PUT', '/admin/site', { body: { assistant: { callbackNumber: CALLBACK } } });
+  if (savedCallRule) await callTwoHoursBefore(s);
   const page = await s.newPage({ signedIn: true, timezoneId: zone, locale: 'en-GB' });
   if (connect) {
     const { result } = await s.connectGoogle(page, google, zone, { start: { hostId: 'host_owner' } });

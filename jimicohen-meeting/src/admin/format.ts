@@ -168,6 +168,8 @@ const EXACT: Record<string, TimelineView> = {
   attendance_confirmed: { label: 'Attendance confirmed', icon: 'check', tone: 'success' },
   marked_no_show: { label: 'Marked as a no-show', icon: 'noshow', tone: 'warning' },
   no_show_cleared: { label: 'No-show cleared', icon: 'noshow', tone: 'neutral' },
+  tree_counted: { label: 'A tree was counted for this meeting', icon: 'check', tone: 'success' },
+  tree_removed: { label: 'The tree for this meeting was taken back', icon: 'noshow', tone: 'neutral' },
   sms_opt_out: { label: 'Opted out of texts and calls', icon: 'sms', tone: 'warning' },
   calendar_event_created: { label: 'Added to Google Calendar', icon: 'calendar', tone: 'success' },
   calendar_event_updated: { label: 'Google Calendar event updated', icon: 'calendar', tone: 'neutral' },

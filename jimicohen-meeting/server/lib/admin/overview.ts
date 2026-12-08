@@ -18,6 +18,7 @@ import { twilioFeatures } from '../twilio';
 import { isEmail } from '../validate';
 import { integrationsStatus } from './integrations';
 import { hostMap, ownerOf, toAdminBooking } from './view';
+import { getTreeTotals } from '../trees';
 
 const DAY_MS = 86_400_000;
 const UPCOMING_SHOWN = 8;
@@ -532,7 +533,7 @@ export function buildWarnings(
 export async function buildOverview(ctx: Ctx): Promise<AdminOverview> {
   const nowMs = ctx.now().getTime();
   const monthAgo = nowMs - 30 * DAY_MS;
-  const [site, hosts, eventTypes, index, features] = await Promise.all([getSite(ctx), listHosts(ctx), listEventTypes(ctx), getBookingIndex(ctx), twilioFeatures(ctx)]);
+  const [site, hosts, eventTypes, index, features, trees] = await Promise.all([getSite(ctx), listHosts(ctx), listEventTypes(ctx), getBookingIndex(ctx), twilioFeatures(ctx), getTreeTotals(ctx)]);
   const integrations = await integrationsStatus(ctx, { site, hosts });
   const owner = ownerOf(hosts, site);
   const byId = hostMap(hosts);
@@ -564,6 +565,7 @@ export async function buildOverview(ctx: Ctx): Promise<AdminOverview> {
       cancelledLast30: recent.filter((b) => b.status === 'cancelled' && Date.parse(b.cancellation?.at ?? '') >= monthAgo).length,
       confirmedByAssistant: recent.filter((b) => b.attendance?.confirmedVia === 'call').length,
     },
+    trees,
     checklist: buildChecklist({ site, owner, eventTypes, integrations }),
     warnings: buildWarnings(ctx, { site, hosts, owner, eventTypes, integrations, features }),
     publicUrl: ctx.env.publicBaseUrl,

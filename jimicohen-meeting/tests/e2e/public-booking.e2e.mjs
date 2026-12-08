@@ -33,7 +33,7 @@ import {
 const ADA = { name: 'Ada Lovelace', email: 'ada@example.com' };
 const GUEST = 'charles@example.org';
 const TOPIC = 'Planting 10,000 trees <together> & what it costs.';
-/** Wednesday 11:00 AM in New York = 4:00 PM in London. The call two hours earlier is 9:00 AM for the invitee. */
+/** Wednesday 11:00 AM in New York = 4:00 PM in London. The call 5 minutes earlier is 10:55 AM for the invitee. */
 const START = '2026-11-18T16:00:00.000Z';
 const END = '2026-11-18T16:15:00.000Z';
 const NEW_YORK = 'America/New_York';
@@ -124,6 +124,8 @@ export default defineSuite('public-booking', { mockCreds: true }, async (t) => {
       await done.getByText(`This meeting is being added to your calendar with a Google Calendar invitation sent to ${ADA.email}. Your confirmation email is on its way there too.`).waitFor();
       await done.getByText('Don\'t see it in your calendar? If the invitation says it is from an unknown sender, tap "I know the sender", then Yes.').waitFor();
       await done.getByText(/any time before the meeting\. The same links are in your email\./).waitFor();
+      // Why showing up counts: one tree for every meeting that is attended.
+      s.expect(await done.getByTestId('tree-promise').innerText(), 'the tree line').toBe('Show up, and one tree gets planted in your name through Treegens. Miss the meeting, and it does not.');
       const facts = (await done.locator('.bk-facts').innerText()).replace(/\s+/g, ' ');
       s.expect(facts, 'when').toContain(`${longDate(START, NEW_YORK)} 11:00 – 11:15 AM Eastern Time (New York)`);
       s.expect(facts, 'where').toContain('Google Meet');
@@ -295,11 +297,12 @@ export default defineSuite('public-booking', { mockCreds: true }, async (t) => {
     await s.step('reminders wait at exactly the right instants, one per default rule', async () => {
       s.expect(await jobLines(s), 'queued jobs').toEqual([
         `${plus(START, -24 * HOUR)} reminder email invitee`,
-        `${plus(START, -2 * HOUR)} reminder call invitee`,
         `${plus(START, -1 * HOUR)} reminder email invitee`,
         `${plus(START, -15 * MINUTE)} reminder sms invitee`,
+        // A new account's meetings: the AI assistant rings 5 minutes before the start.
+        `${plus(START, -5 * MINUTE)} reminder call invitee`,
       ]);
-      s.expect((await s.jobs()).map((j) => j.ruleId), 'rules').toEqual(['rem_email_24h', 'rem_call_2h', 'rem_email_1h', 'rem_sms_15m']);
+      s.expect((await s.jobs()).map((j) => j.ruleId), 'rules').toEqual(['rem_email_24h', 'rem_email_1h', 'rem_sms_15m', 'rem_call_5m']);
       for (const job of await s.jobs()) s.expect(job, 'job').toMatchObject({ type: 'message', bookingId: booking.id, attempt: 0, forStart: START });
       // Nothing failed on the way and nothing unknown was called.
       s.expect(await s.outbox((e) => !e.ok), 'failed provider calls').toEqual([]);
@@ -316,6 +319,30 @@ export default defineSuite('public-booking', { mockCreds: true }, async (t) => {
       for (const gone of ['2026-11-18T15:45:00.000Z', START, END]) s.expect(starts, 'times on Wednesday').not.toContain(gone);
       for (const free of ['2026-11-18T15:30:00.000Z', '2026-11-18T16:30:00.000Z']) s.expect(starts, 'times on Wednesday').toContain(free);
       s.expect(starts.length, 'times left').toBe(29);
+    });
+
+    await s.step('her confirmation email carries the tree line too', async () => {
+      const [mail] = await s.outbox({ kind: 'email', to: ADA.email });
+      s.expect(mail.text, 'confirmation email').toContain('Show up, and one tree gets planted in your name through Treegens. Miss the meeting, and it does not.');
+    });
+
+    await s.step('the AI assistant rings her about 5 minutes before: not at 6 minutes, and by the next run after 5', async () => {
+      await s.setClock(plus(START, -6 * MINUTE));
+      await s.runJobs();
+      s.expect(await s.calls(), 'calls 6 minutes before').toHaveLength(0);
+      // The scheduled run comes every 2 minutes: this one is the first after the call became due.
+      await s.setClock(plus(START, -4 * MINUTE));
+      await s.runJobs();
+      const calls = await s.calls();
+      s.expect(calls, 'calls 4 minutes before').toHaveLength(1);
+      s.expect(calls[0], 'the call').toMatchObject({ to: PHONE, record: { bookingId: booking.id, purpose: 'reminder' } });
+      const greeting = await s.voice(calls[0], 'start');
+      s.expect(greeting.said, 'what the call says').toBe('Hi Ada, this is Ava, an AI assistant calling for Jimi Cohen. A quick reminder about your Intro call today at 11:00 AM your time. When you show up, a tree gets planted in your name. Are you still able to make it?');
+      // The reminder email and text before it say it as well.
+      const reminder = (await s.outbox({ kind: 'email', to: ADA.email, subject: /^Reminder/ })).at(-1);
+      s.expect(reminder.text, 'reminder email').toContain('One more reason to be there: when you show up, one tree gets planted in your name through Treegens.');
+      const text = (await s.outbox({ kind: 'sms', to: PHONE })).at(-1);
+      s.expect(text.body, 'reminder text').toContain('EST. Show up, plant a tree. Join: ');
     });
   });
 

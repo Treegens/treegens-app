@@ -123,12 +123,20 @@ export function smsOnlyConsentText(consentText: string): string {
   return consentText.trim() === DEFAULT_CONSENT_TEXT ? DEFAULT_SMS_CONSENT_TEXT : consentText;
 }
 
+/** How long before the meeting the reminder call of a new meeting type rings. */
+export const DEFAULT_CALL_LEAD_MINUTES = 5;
+
+/**
+ * The reminders a new meeting type starts with (a new account's starter meetings too). The call rings 5
+ * minutes before the start: close enough that the guest only has to open the link. A meeting type that was
+ * saved earlier keeps the rules it has; this is never applied to it.
+ */
 export function defaultReminders(): ReminderRule[] {
   return [
     { id: 'rem_email_24h', enabled: true, channel: 'email', audience: 'invitee', trigger: 'before_start', offsetMinutes: 1440 },
-    { id: 'rem_call_2h', enabled: true, channel: 'call', audience: 'invitee', trigger: 'before_start', offsetMinutes: 120 },
     { id: 'rem_email_1h', enabled: true, channel: 'email', audience: 'invitee', trigger: 'before_start', offsetMinutes: 60 },
     { id: 'rem_sms_15m', enabled: true, channel: 'sms', audience: 'invitee', trigger: 'before_start', offsetMinutes: 15 },
+    { id: 'rem_call_5m', enabled: true, channel: 'call', audience: 'invitee', trigger: 'before_start', offsetMinutes: DEFAULT_CALL_LEAD_MINUTES },
   ];
 }
 

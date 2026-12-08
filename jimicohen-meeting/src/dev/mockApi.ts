@@ -714,6 +714,7 @@ function overview(): AdminOverview {
       cancelledLast30: all.filter((b) => b.status === 'cancelled' && b.cancellation && Date.parse(b.cancellation.at) > monthAgo).length,
       confirmedByAssistant: all.filter((b) => b.attendance.confirmedVia === 'call').length,
     },
+    trees: { total: 12, thisMonth: 3 },
     checklist: [
       { key: 'google', label: 'Connect your Google Calendar', done: integ.google.ownerConnected, href: '/admin/integrations' },
       { key: 'availability', label: 'Set your weekly hours', done: true, href: '/admin/availability' },

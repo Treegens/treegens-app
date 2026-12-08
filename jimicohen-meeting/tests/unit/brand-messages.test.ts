@@ -328,7 +328,7 @@ describe('the reminder call', () => {
     const s = await script(true);
     expect(s.brandName).toBe('Eco Champions');
     const p = callPhrases(s, NOW);
-    expect(p.greeting).toBe('Hi Ann, this is Ava, an AI assistant calling for Eco Champions. A quick reminder about your Eco Champions conversation with Jimi and Ian tomorrow at 3:00 PM your time. Are you still able to make it?');
+    expect(p.greeting).toBe('Hi Ann, this is Ava, an AI assistant calling for Eco Champions. A quick reminder about your Eco Champions conversation with Jimi and Ian tomorrow at 3:00 PM your time. When you show up, a tree gets planted in your name. Are you still able to make it?');
     expect(p.identity).toBe('I am Ava, an AI assistant calling for Eco Champions. I am calling about your Eco Champions conversation with Jimi and Ian, tomorrow at 3:00 PM your time. Will you be able to make it?');
     expect(p.voicemail).toBe(
       'Hi Ann, this is Ava, an AI assistant calling for Eco Champions. A reminder: your Eco Champions conversation is tomorrow at 3:00 PM your time. To change it, use the link I am texting you now. Goodbye.',
@@ -353,7 +353,7 @@ describe('the reminder call', () => {
     const { brandName: _gone, ...older } = await script(true);
     expect(callPhrases(older, NOW)).toEqual(callPhrases(plain, NOW));
     // The first sentence names who is responsible for the call in full (47 CFR 64.1200(b)(1)).
-    expect(callPhrases(plain, NOW).greeting).toBe('Hi Ann, this is Ava, an AI assistant calling for Jimi Cohen and Ian Poirier. A quick reminder about your Eco Champions conversation tomorrow at 3:00 PM your time. Are you still able to make it?');
+    expect(callPhrases(plain, NOW).greeting).toBe('Hi Ann, this is Ava, an AI assistant calling for Jimi Cohen and Ian Poirier. A quick reminder about your Eco Champions conversation tomorrow at 3:00 PM your time. When you show up, a tree gets planted in your name. Are you still able to make it?');
   });
 });
 

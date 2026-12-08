@@ -81,6 +81,7 @@ import {
 } from '../lib/repo';
 import { TEMPLATE_VARIABLES, joinNames } from '../lib/templates';
 import { FieldErrors, cleanText, isPlainObject } from '../lib/validate';
+import { settleTreeAfterChange } from '../lib/trees';
 import { VOICE_OPTIONS } from '../lib/voice';
 
 const MAX_REPLANNED_BOOKINGS = 200;
@@ -503,7 +504,15 @@ export const routes: Route[] = [
         timeline: [...(b.timeline ?? []), { at, type: noShow ? 'marked_no_show' : 'no_show_cleared' }],
       };
     });
-    return adminBookingResponse(ctx, updated ?? booking);
+    // The tree follows the mark: a no-show takes it back, clearing one gives it (once the 24 hours are over).
+    // A failure here never fails the mark itself; the scheduled run finishes what was started.
+    let settled = updated ?? booking;
+    try {
+      if ((await settleTreeAfterChange(ctx, booking.id)) !== 'unchanged') settled = (await getBooking(ctx, booking.id)) ?? settled;
+    } catch (err) {
+      ctx.log('error', 'trees: could not settle a booking after its no-show mark changed', { booking: booking.id, error: err instanceof Error ? err.message : String(err) });
+    }
+    return adminBookingResponse(ctx, settled);
   }),
 
   // Erases a cancelled or past booking for good (a request to delete someone's data). An upcoming

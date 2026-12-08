@@ -5,8 +5,8 @@
  */
 import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
-import { ExternalLink, TreePine } from 'lucide-react';
-import type { PlatformAccountRow, PlatformInfo, PlatformSettingsView } from '../../../shared/types';
+import { ExternalLink, Sprout } from 'lucide-react';
+import type { PlatformAccountRow, PlatformSettingsView, PlatformTrees } from '../../../shared/types';
 import { ApiFailure, errorMessage, getAccountPreview, getPlatformAccounts, getPlatformAdmin, savePlatformAdmin, setAccountApproval, setAccountDisabled, type AccountPreview, type PlatformAdminUpdate } from '../../lib/api';
 import { Badge, Button, Field, Input, LoadingBlock, Switch, useToast } from '../../ui';
 import { CopyField } from '../components/x/bits';
@@ -27,7 +27,7 @@ export default function PlatformPage() {
   const toast = useToast();
   const [view, setView] = useState<PlatformSettingsView | null>(null);
   const [accounts, setAccounts] = useState<PlatformAccountRow[] | null>(null);
-  const [trees, setTrees] = useState<PlatformInfo['trees'] | null>(null);
+  const [trees, setTrees] = useState<PlatformTrees | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [secretKey, setSecretKey] = useState('');
   const [webhookSecret, setWebhookSecret] = useState('');
@@ -124,9 +124,10 @@ export default function PlatformPage() {
 
       {trees ? (
         <section className="adm-panel pl-trees" aria-label="Trees">
-          <TreePine size={26} aria-hidden="true" />
+          <Sprout size={26} aria-hidden="true" />
           <p>
-            <strong>{number(trees.thisMonth)}</strong> trees pledged this month, <strong>{number(trees.total)}</strong> so far, from {trees.payingAccounts} paying {trees.payingAccounts === 1 ? 'account' : 'accounts'}.
+            <strong data-testid="platform-trees-total">{number(trees.total)}</strong> {trees.total === 1 ? 'tree' : 'trees'} to plant so far, one for every meeting that was attended, on every account and your own. <strong>{number(trees.thisMonth)}</strong> counted this month.
+            {trees.pledgedBefore > 0 ? ` Before this, paid months pledged ${number(trees.pledgedBefore)} trees (90 a month). That number no longer grows.` : ''}
           </p>
         </section>
       ) : null}

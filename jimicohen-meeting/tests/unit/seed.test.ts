@@ -76,7 +76,8 @@ describe('planShortLinks', () => {
       position: 2,
       googleInvite: true,
     });
-    expect(pod.reminders.map((r) => r.id)).toEqual(['rem_email_24h', 'rem_call_2h', 'rem_email_1h', 'rem_sms_15m']);
+    // A meeting type made now starts with the call 5 minutes before (shared/defaults.ts).
+    expect(pod.reminders.map((r) => r.id)).toEqual(['rem_email_24h', 'rem_email_1h', 'rem_sms_15m', 'rem_call_5m']);
     expect(plan.list.find((e) => e.id === 'evt_intro')).toEqual(before.find((e) => e.id === 'evt_intro'));
     expect(plan.report).toEqual({ meet: { eventTypeId: 'evt_meeting', renamed: true }, pod: { eventTypeId: 'evt_eco_champions', created: true, branded: true } });
     expect(JSON.stringify(plan.list)).not.toMatch(/[–—]/);

@@ -8,6 +8,7 @@
  */
 import fs from 'node:fs';
 import { defineSuite } from './lib.mjs';
+import { callTwoHoursBefore } from './public-helpers.mjs';
 import { MONDAY, clearToasts, expectFieldProblem, expectToast, openBookingPage, offeredTimes, openPage, pngFile, saveBar } from './admin-helpers.mjs';
 
 const section = (page, title) => page.locator('section.adm-section').filter({ has: page.getByRole('heading', { name: title, level: 2, exact: true }) });
@@ -51,6 +52,8 @@ export default defineSuite('admin-settings', { mockCreds: true, env: { EMBED_BAS
   await t.scenario('settings: profile, assistant, booking form and email identity reach the places they are for', { reset: true }, async (s) => {
     await s.setClock(MONDAY);
     await s.setupAdmin({ timezone: 'UTC' });
+    // The calling hours are tried with the call two hours before, as meetings saved before the default changed have it.
+    await callTwoHoursBefore(s);
     // Email goes out through (mock) Resend from this address. The Integrations suite covers setting it in the browser.
     await s.apiOk('PUT', '/admin/site', { body: { email: { fromEmail: 'meetings@example.com' } } });
     const { voiceOptions } = await s.apiOk('GET', '/admin/bootstrap');

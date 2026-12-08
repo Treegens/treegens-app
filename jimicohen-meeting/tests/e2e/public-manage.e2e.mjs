@@ -24,7 +24,7 @@ const facts = async (page) => (await page.locator('.bk-facts').innerText()).repl
 
 export default defineSuite('public-manage', { mockCreds: true }, async (t) => {
   await t.scenario('view the booking from the email, and say "I\'ll be there"', async (s) => {
-    await s.step('prepare', () => prepare(s));
+    await s.step('prepare', () => prepare(s, { savedCallRule: true }));
     const booking = await s.step('Ada books; her confirmation carries the manage links', () => bookForAda(s));
     const [mail] = await s.outbox({ kind: 'email', to: ADA.email });
     const page = await s.newPage({ timezoneId: NEW_YORK, locale: 'en-US' });
@@ -88,7 +88,7 @@ export default defineSuite('public-manage', { mockCreds: true }, async (t) => {
   });
 
   await t.scenario('the confirm link in the reminder email confirms attendance when it is opened', async (s) => {
-    await s.step('prepare', () => prepare(s));
+    await s.step('prepare', () => prepare(s, { savedCallRule: true }));
     // A meeting somewhere other than Google Meet, so the reminder has a button "I'll be there" as its main action.
     const booking = await s.step('Ada books a meeting in person', async () => {
       await s.apiOk('PUT', '/admin/event-types/evt_intro', { body: { locations: [{ type: 'in_person', value: '1 Forest Road, London' }] } });
@@ -136,7 +136,7 @@ export default defineSuite('public-manage', { mockCreds: true }, async (t) => {
   });
 
   await t.scenario('reschedule: the event moves, the old reminders are replaced, both sides are told', async (s) => {
-    await s.step('prepare', () => prepare(s));
+    await s.step('prepare', () => prepare(s, { savedCallRule: true }));
     const booking = await s.step('Ada books Wednesday 11:00 AM and says she will be there', async () => {
       const made = await bookForAda(s);
       await s.visitor().ok('POST', `/public/bookings/${made.id}/confirm`, { body: { t: made.manageToken } });
@@ -284,7 +284,7 @@ export default defineSuite('public-manage', { mockCreds: true }, async (t) => {
   });
 
   await t.scenario('cancel with a reason: event deleted, everyone told, reminders gone, time offered again', async (s) => {
-    await s.step('prepare', () => prepare(s));
+    await s.step('prepare', () => prepare(s, { savedCallRule: true }));
     const booking = await s.step('Ada books', async () => {
       const made = await bookForAda(s);
       await s.clearOutbox();
@@ -373,7 +373,7 @@ export default defineSuite('public-manage', { mockCreds: true }, async (t) => {
   });
 
   await t.scenario('dead ends: wrong token, already cancelled, already started', async (s) => {
-    await s.step('prepare', () => prepare(s));
+    await s.step('prepare', () => prepare(s, { savedCallRule: true }));
     s.allowConsoleErrors(/status of 404/, /status of 410/);
     const booking = await s.step('Ada books', () => bookForAda(s));
     const page = await s.newPage({ timezoneId: NEW_YORK, locale: 'en-US' });
@@ -458,7 +458,7 @@ export default defineSuite('public-manage', { mockCreds: true }, async (t) => {
   });
 
   await t.scenario('a host moves and then cancels the meeting from the link in their own email', { reset: true }, async (s) => {
-    await s.step('prepare', () => prepare(s));
+    await s.step('prepare', () => prepare(s, { savedCallRule: true }));
     const booking = await s.step('Ada books from New York', () => bookForAda(s));
     const [notice] = await s.outbox({ kind: 'email', to: OWNER_GOOGLE });
     const hostLink = `${booking.manageUrl}&as=host`;
@@ -539,7 +539,7 @@ export default defineSuite('public-manage', { mockCreds: true }, async (t) => {
   });
 
   await t.scenario('the signed-in owner moves a meeting the invitee may no longer move, and cancels it after it started', { reset: true }, async (s) => {
-    await s.step('prepare', () => prepare(s));
+    await s.step('prepare', () => prepare(s, { savedCallRule: true }));
     // The owner's own browser, signed in to the dashboard.
     const owner = await s.newPage({ signedIn: true, timezoneId: 'Europe/London', locale: 'en-US' });
     const booking = await s.step('Ada books from New York and moves the meeting five times, the most she may', async () => {
@@ -615,7 +615,7 @@ export default defineSuite('public-manage', { mockCreds: true }, async (t) => {
   });
 
   await t.scenario('a meeting that now lies past a shorter booking window can still be moved to the weeks before it', { reset: true }, async (s) => {
-    await s.step('prepare', () => prepare(s));
+    await s.step('prepare', () => prepare(s, { savedCallRule: true }));
     const booking = await s.step('Ada books Monday, December 7', async () => {
       const res = await s.book({ start: '2026-12-07T10:00:00.000Z', ...ADA, timezone: 'Europe/London' });
       s.expect(res.status, 'booking').toBe(201);
@@ -664,7 +664,7 @@ export default defineSuite('public-manage', { mockCreds: true }, async (t) => {
   });
 
   await t.scenario('a move that runs into another change of the same booking says so, and keeps the chosen time', { reset: true }, async (s) => {
-    await s.step('prepare', () => prepare(s));
+    await s.step('prepare', () => prepare(s, { savedCallRule: true }));
     const booking = await s.step('Ada books from New York', () => bookForAda(s));
     const page = await s.newPage({ timezoneId: NEW_YORK, locale: 'en-US' });
     await s.step('her move is refused because another change of the booking is still being saved', async () => {
@@ -699,7 +699,7 @@ export default defineSuite('public-manage', { mockCreds: true }, async (t) => {
   });
 
   await t.scenario('a meeting of a paused event type: the owner is told why it cannot be moved, not to contact themselves', { reset: true }, async (s) => {
-    await s.step('prepare', () => prepare(s));
+    await s.step('prepare', () => prepare(s, { savedCallRule: true }));
     const booking = await s.step('Ada books, then the owner pauses Intro call', async () => {
       const made = await bookForAda(s);
       await s.apiOk('PUT', '/admin/event-types/evt_intro', { body: { active: false } });
@@ -729,7 +729,7 @@ export default defineSuite('public-manage', { mockCreds: true }, async (t) => {
   });
 
   await t.scenario('the answer to a move is lost on the way back: the page shows the meeting as moved', { reset: true }, async (s) => {
-    await s.step('prepare', () => prepare(s));
+    await s.step('prepare', () => prepare(s, { savedCallRule: true }));
     const booking = await s.step('Ada books from New York', () => bookForAda(s));
     const page = await s.newPage({ timezoneId: NEW_YORK, locale: 'en-US', allowConsoleErrors: [/ERR_FAILED/, /ERR_CONNECTION_RESET/, /Failed to load resource/] });
     let dropped = false;
@@ -754,6 +754,62 @@ export default defineSuite('public-manage', { mockCreds: true }, async (t) => {
       const [stored] = await s.bookings({ id: booking.id });
       s.expect(stored, 'the booking').toMatchObject({ start: NEW_START, rescheduleCount: 1 });
       await s.screenshot(page, 'a move whose answer was lost');
+    });
+  });
+  await t.scenario('a tree: promised before the meeting, counted a day after it, and taken back when the host marks a no-show', async (s) => {
+    const owner = await s.step('prepare', () => prepare(s, { savedCallRule: true }));
+    // The first scheduled run starts the count: only meetings that end after it get a tree.
+    await s.runJobs();
+    const booking = await bookForAda(s);
+    const end = plus(START, 15 * MINUTE);
+    const page = await s.newPage({ timezoneId: NEW_YORK, locale: 'en-US' });
+    const trees = async () => {
+      await owner.goto(s.url('/admin'));
+      return owner.getByTestId('home-trees-total').innerText();
+    };
+
+    await s.step('before the meeting her page says what showing up does', async () => {
+      await page.goto(booking.manageUrl);
+      s.expect(await page.getByTestId('tree-promise').innerText(), 'the promise').toBe('Show up, and one tree gets planted in your name through Treegens. Miss the meeting, and it does not.');
+      s.expect(await page.getByTestId('tree-planted').count(), 'no tree yet').toBe(0);
+      s.expect(await overflowReport(page), 'overflow').toMatchObject({ scrolls: false, offenders: [] });
+      await s.screenshot(page, 'tree promised');
+    });
+
+    await s.step('23 hours after it ended nothing is counted yet: the host still has time to mark a no-show', async () => {
+      await s.setClock(plus(end, 23 * HOUR));
+      await s.runJobs();
+      await page.goto(booking.manageUrl);
+      await page.getByRole('heading', { name: 'This meeting has taken place', level: 1 }).waitFor();
+      s.expect(await page.getByTestId('tree-planted').count(), 'no tree yet').toBe(0);
+      s.expect(await page.getByTestId('tree-promise').count(), 'no promise on a past meeting').toBe(0);
+      s.expect(await trees(), 'trees on the dashboard').toBe('0');
+    });
+
+    await s.step('24 hours after it ended the tree is counted, once, and her page thanks her', async () => {
+      await s.setClock(plus(end, 24 * HOUR + MINUTE));
+      await s.runJobs();
+      await s.runJobs();
+      await page.goto(booking.manageUrl);
+      s.expect(await page.getByTestId('tree-planted').innerText(), 'her page').toBe('A tree was planted for this meeting. Thank you for showing up.');
+      s.expect((await manageView(s, booking)).booking.treePlanted, 'manage API').toBe(true);
+      s.expect(await trees(), 'trees on the dashboard').toBe('1');
+      await owner.getByTestId('home-trees').getByText('through your meetings', { exact: false }).waitFor();
+      s.expect((await s.bookings({ id: booking.id }))[0].timeline.filter((e) => e.type === 'tree_counted'), 'counted once').toHaveLength(1);
+      // She was not emailed about it.
+      s.expect(await s.outbox({ kind: 'email', to: ADA.email, subject: /tree/i }), 'emails about the tree').toEqual([]);
+      await s.screenshot(page, 'tree planted');
+      await s.screenshot(owner, 'trees on the dashboard');
+    });
+
+    await s.step('the host marks a no-show after all: the tree is taken back, on her page and on the dashboard', async () => {
+      await s.apiOk('POST', `/admin/bookings/${booking.id}/no-show`, { body: { noShow: true } });
+      await page.goto(booking.manageUrl);
+      await page.getByRole('heading', { name: 'This meeting has taken place', level: 1 }).waitFor();
+      s.expect(await page.getByTestId('tree-planted').count(), 'the line is gone').toBe(0);
+      s.expect(await trees(), 'trees on the dashboard').toBe('0');
+      await s.runJobs();
+      s.expect(await trees(), 'still none after the next run').toBe('0');
     });
   });
 });

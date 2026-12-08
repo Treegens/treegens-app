@@ -178,7 +178,7 @@ describe('runScheduled: housekeeping', () => {
     await updateHost(ctx, OWNER, (h) => ({ ...h, google: google(ctx), timezoneMode: 'google' }));
     const summary = await runScheduled(ctx);
     expect(JSON.parse(JSON.stringify(summary))).toEqual(summary);
-    expect(Object.keys(summary).sort()).toEqual(['at', 'housekeeping', 'jobs', 'rateLimits']);
+    expect(Object.keys(summary).sort()).toEqual(['at', 'housekeeping', 'jobs', 'rateLimits', 'trees']);
   });
 
   it('follows the Google Calendar zone of hosts who asked for that, and leaves the others alone', async () => {

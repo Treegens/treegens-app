@@ -76,12 +76,12 @@ export default defineSuite('platform-accounts', { mockCreds: true }, async (t) =
       await s.apiOk('POST', '/auth/setup', { body: { code: SETUP_CODE, password: DEFAULT_PASSWORD, deviceTimezone: 'UTC', email: 'jimi@jimicohen.test' } });
       const owner = await s.newPage({ ...view, timezoneId: 'UTC' });
 
-      await s.step('the front page shows the plan and the trees pledged', async () => {
+      await s.step('the front page shows the deal and the price, and no counter', async () => {
         await owner.goto(`${s.server.origin}/`);
         await owner.getByRole('heading', { name: 'Booking pages that plant trees', level: 1 }).waitFor();
-        await owner.getByRole('heading', { name: '$9 a month, which plants 90 trees every month' }).waitFor();
-        await owner.getByText('trees pledged this month').waitFor();
-        s.expect(await owner.getByTestId('trees-this-month').textContent(), 'trees this month').toBe('0');
+        await owner.getByRole('heading', { name: 'For every meeting your guests show up to, we plant one tree' }).waitFor();
+        s.expect((await owner.getByTestId('price').innerText()).replace(/\s+/g, ' '), 'the price').toContain('$9 a month');
+        s.expect(await owner.getByTestId('trees-this-month').count(), 'the old counter').toBe(0);
         s.expect(await overflowReport(owner), 'nothing wider than the screen').toMatchObject({ scrolls: false, offenders: [] });
         await s.screenshot(owner, `front page ${label}`);
       });
@@ -192,14 +192,14 @@ export default defineSuite('platform-accounts', { mockCreds: true }, async (t) =
     const owner = await s.newPage({ timezoneId: 'UTC' });
     await s.step('signs up without a code', async () => {
       await signUpInBrowser(s, owner, { name: 'Pat Payer', email: 'pat@example.com', slug: 'pat-payer' });
-      await owner.getByText(/start your plan from your dashboard: \$9 a month, which plants 90 trees every month/).waitFor();
+      await owner.getByText('After that, start your plan from your dashboard: $9 a month. We plant one tree for every meeting your guests show up to.').waitFor();
       await owner.goto(await verifyLink(s, 'pat@example.com'));
       await owner.getByRole('link', { name: 'Open my dashboard' }).click();
       await owner.waitForURL((u) => u.pathname === '/pat-payer/admin');
     });
 
     await s.step('the dashboard asks to start the plan, and the page is closed until then', async () => {
-      await owner.locator('.pl-banner').getByText('Start your plan: $9 a month, which plants 90 trees every month.').waitFor();
+      await owner.locator('.pl-banner').getByText('Start your plan: $9 a month. We plant one tree for every meeting your guests show up to.').waitFor();
       const visitor = await s.newPage({ timezoneId: NY });
       await visitor.goto(accountUrl(s, 'pat-payer'));
       await visitor.getByRole('heading', { name: 'This booking page is not open yet' }).waitFor();
@@ -208,7 +208,7 @@ export default defineSuite('platform-accounts', { mockCreds: true }, async (t) =
 
     await s.step('Start my plan goes to Checkout for $9 a month; paying brings the owner back with the plan running', async () => {
       await owner.locator('.pl-banner').getByRole('link', { name: 'Start my plan' }).click();
-      await owner.getByRole('heading', { name: 'Start your plan: $9 a month, which plants 90 trees every month' }).waitFor();
+      await owner.getByRole('heading', { name: 'Start your plan: $9 a month' }).waitFor();
       await owner.getByRole('button', { name: 'Start my plan' }).click();
       await owner.waitForURL(/\/__stripe\/checkout\/cs_test_/);
       await owner.getByText('$9.00 per month').waitFor();
@@ -216,19 +216,24 @@ export default defineSuite('platform-accounts', { mockCreds: true }, async (t) =
       await owner.getByRole('button', { name: 'Pay $9.00' }).click();
       await owner.waitForURL((u) => u.pathname === '/pat-payer/admin/plan');
       await owner.getByRole('heading', { name: 'Your plan is running' }).waitFor();
-      s.expect(await owner.getByTestId('plan-trees').textContent(), 'trees pledged').toBe('90');
-      await owner.getByText('Your plan has pledged').waitFor();
+      // Paying plants nothing by itself: trees come from meetings people show up to.
+      s.expect(await owner.getByTestId('plan-trees').textContent(), 'trees from meetings').toBe('0');
+      await owner.getByText('trees through your meetings so far.', { exact: false }).waitFor();
+      await owner.getByText('$9 a month. We plant one tree for every meeting your guests show up to.').waitFor();
       await s.screenshot(owner, 'plan running');
       s.expect((await s.outbox({ service: 'stripe', kind: 'checkout' })).at(-1), 'the checkout asked for').toMatchObject({ amount: 900, currency: 'usd', interval: 'month' });
     });
 
-    await s.step('the page is open, and the front page counts the trees', async () => {
+    await s.step('the page is open, and the front page has no counter for the payment to move', async () => {
       const visitor = await s.newPage({ timezoneId: NY });
       await visitor.goto(accountUrl(s, 'pat-payer'));
       await visitor.getByRole('link', { name: /Intro call/ }).waitFor();
       await visitor.goto(`${s.server.origin}/`);
-      await visitor.getByText('trees pledged this month').waitFor();
-      s.expect(await visitor.getByTestId('trees-this-month').textContent(), 'trees this month').toBe('90');
+      await visitor.getByTestId('impact').waitFor();
+      s.expect(await visitor.getByTestId('trees-this-month').count(), 'the old counter').toBe(0);
+      s.expect((await visitor.locator('.tp').innerText()).includes('90'), 'the old 90 trees').toBe(false);
+      const info = await (await visitor.request.get(`${s.server.origin}/meeting/api/platform/info`)).json();
+      s.expect(Object.keys(info).sort(), 'what the front page is told').toEqual(['canEmail', 'codeEnabled', 'name', 'priceCents', 'signupsOpen']);
     });
 
     await s.step('ending the plan in billing closes the public pages, and the dashboard says how to start again', async () => {

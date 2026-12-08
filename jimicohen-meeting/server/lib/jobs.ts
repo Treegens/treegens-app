@@ -19,6 +19,7 @@ import { DateTime, IANAZone } from 'luxon';
 import { bookUrlFor, brandLine, brandOfView, eventColorFor, isSiteView, viewFor } from '../../shared/brands';
 import { UNKNOWN_SENDER_HINT } from '../../shared/calendar';
 import { DEFAULT_ASSISTANT } from '../../shared/defaults';
+import { TREE_PROMISE, TREE_REMINDER, TREE_REMINDER_SMS } from '../../shared/trees';
 import type {
   AssistantSettings,
   Booking,
@@ -1202,6 +1203,9 @@ export function composeBookingEmail(ctx: Ctx, p: MessageParts & { to: string; to
     ...(ownPlace ? urlsIn(`${booking.location.label ?? ''} ${booking.location.value ?? ''}`) : []),
   ].filter(Boolean);
   const paragraphs = body.split(/\n{2,}/).map((s) => s.trim()).filter(Boolean);
+  // The tree: said after the body whatever the owner's own wording, so every guest knows why turning up counts.
+  if (audience === 'invitee' && (kind === 'confirmation' || kind === 'host_new')) paragraphs.push(TREE_PROMISE);
+  else if (audience === 'invitee' && kind === 'reminder') paragraphs.push(TREE_REMINDER);
   const assigned = assignedTo(booking, p.hosts);
   const invited = googleSendsInvite(booking, eventType);
   // How the meeting gets into the invitee's calendar, said after the body whatever the owner's own wording.
@@ -1313,7 +1317,13 @@ export function composeBookingSms(ctx: Ctx, p: MessageParts): string {
     links = manage; // the join link follows in the reminder, when it is needed
   }
   const tail = audience === 'invitee' && (kind === 'confirmation' || kind === 'host_new') ? 'Reply STOP to opt out.' : undefined;
-  return composeSms(brandedText(p.site, prose), links, { tail });
+  const plain = composeSms(brandedText(p.site, prose), links, { tail });
+  if (audience !== 'invitee' || kind !== 'reminder') return plain;
+  // A reminder to the guest ends on the tree, when there is room for all of it: it is never cut short, and it
+  // never costs the text a link or a word of the reminder itself.
+  const withTree = composeSms(brandedText(p.site, `${prose} ${TREE_REMINDER_SMS}`), links, { tail });
+  const whole = withTree.includes(TREE_REMINDER_SMS) && withTree.length - plain.length === TREE_REMINDER_SMS.length + 1;
+  return whole ? withTree : plain;
 }
 
 /** A text about a meeting under a brand names the brand: "Eco Champions: " in front, unless the text already says it. */

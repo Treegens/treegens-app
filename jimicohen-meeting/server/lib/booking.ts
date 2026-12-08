@@ -595,6 +595,7 @@ function publicBookingOf(ctx: Ctx, b: Booking, hosts: Host[], eventType: EventTy
       : null,
     rescheduledFromStart: b.rescheduledFromStart ?? null,
     attendanceConfirmed: !!b.attendance?.confirmedAt,
+    ...(b.tree?.counted === true ? { treePlanted: true } : {}),
     // What the page may promise: an email from us, an invitation from Google, both or neither.
     delivery: { email: email && isEmail(b.invitee.email), calendarInvite: invitationSent(b, byId, eventType, site) },
   };

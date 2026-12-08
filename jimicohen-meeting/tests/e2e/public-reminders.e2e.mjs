@@ -48,7 +48,7 @@ const timelineOf = async (s) => (await stored(s)).timeline.map((e) => e.type);
 
 export default defineSuite('public-reminders', { mockCreds: true }, async (t) => {
   await t.scenario('every default reminder arrives once, at its instant, in the invitee\'s zone and words', async (s) => {
-    await s.step('prepare', () => prepare(s));
+    await s.step('prepare', () => prepare(s, { savedCallRule: true }));
     const booking = await s.step('Ada books for Wednesday 11:00 AM New York time, with her number and both consents', async () => {
       const made = await bookWithReminders(s);
       s.expect(await jobLines(s), 'queued').toEqual([`${T.dayBefore} reminder email invitee`, `${T.call} reminder call invitee`, `${T.hourBefore} reminder email invitee`, `${T.text} reminder sms invitee`]);
@@ -112,7 +112,7 @@ export default defineSuite('public-reminders', { mockCreds: true }, async (t) =>
     await s.step('Twilio connects: the greeting says who is calling, that it is an AI, and the time in her zone', async () => {
       const start = await s.voice(call, 'start');
       s.expect(start.status, 'start webhook').toBe(200);
-      s.expect(start.said, 'greeting').toBe('Hi Ada, this is Ava, an AI assistant calling for Jimi Cohen. A quick reminder about your Intro call today at 11:00 AM your time. Are you still able to make it?');
+      s.expect(start.said, 'greeting').toBe('Hi Ada, this is Ava, an AI assistant calling for Jimi Cohen. A quick reminder about your Intro call today at 11:00 AM your time. When you show up, a tree gets planted in your name. Are you still able to make it?');
       s.expect(start.listens, 'waits for an answer').toBe(true);
       s.expect(start.xml, 'gathers speech and keys, and posts the answer to our turn webhook').toContain(`<Gather input="speech dtmf" action="${s.url('/api/twilio/voice/turn')}?c=${call.callId}" method="POST"`);
       // A request that does not carry Twilio's signature is turned away.
@@ -219,7 +219,7 @@ export default defineSuite('public-reminders', { mockCreds: true }, async (t) =>
   });
 
   await t.scenario('on the call she asks to reschedule: a text with her link goes out and the host is told', async (s) => {
-    await s.step('prepare', () => prepare(s));
+    await s.step('prepare', () => prepare(s, { savedCallRule: true }));
     const booking = await s.step('Ada books', () => bookWithReminders(s));
     const call = await s.step('the assistant calls', () => ringAtCallTime(s));
 
@@ -269,7 +269,7 @@ export default defineSuite('public-reminders', { mockCreds: true }, async (t) =>
   });
 
   await t.scenario('cancelling on the call takes two steps, and then nothing more is sent', async (s) => {
-    await s.step('prepare', () => prepare(s));
+    await s.step('prepare', () => prepare(s, { savedCallRule: true }));
     const booking = await s.step('Ada books', () => bookWithReminders(s));
     const call = await s.step('the assistant calls', () => ringAtCallTime(s));
 
@@ -320,7 +320,7 @@ export default defineSuite('public-reminders', { mockCreds: true }, async (t) =>
   });
 
   await t.scenario('a "no" to the second question keeps the meeting', async (s) => {
-    await s.step('prepare', () => prepare(s));
+    await s.step('prepare', () => prepare(s, { savedCallRule: true }));
     await s.step('Ada books', () => bookWithReminders(s));
     const call = await s.step('the assistant calls', () => ringAtCallTime(s));
 
@@ -355,7 +355,7 @@ export default defineSuite('public-reminders', { mockCreds: true }, async (t) =>
   });
 
   await t.scenario('voicemail: the answering machine gets a short message and she gets her link by text', async (s) => {
-    await s.step('prepare', () => prepare(s));
+    await s.step('prepare', () => prepare(s, { savedCallRule: true }));
     const booking = await s.step('Ada books', () => bookWithReminders(s));
     const call = await s.step('the assistant calls', () => ringAtCallTime(s));
 
@@ -399,7 +399,7 @@ export default defineSuite('public-reminders', { mockCreds: true }, async (t) =>
   });
 
   await t.scenario('a call that would ring outside calling hours rings in the last calling hour instead, the other reminders still go', async (s) => {
-    await s.step('prepare', () => prepare(s));
+    await s.step('prepare', () => prepare(s, { savedCallRule: true }));
     // The same instant for someone in Tokyo: the meeting is at 1:00 AM, two hours before is 11:00 PM,
     // after calling hours (8 AM to 9 PM). The call is planned for 8:00 PM her time, five hours before.
     const callAt = plus(START, -5 * HOUR);
@@ -467,7 +467,7 @@ export default defineSuite('public-reminders', { mockCreds: true }, async (t) =>
   });
 
   await t.scenario('a text "C" from her number confirms attendance', async (s) => {
-    await s.step('prepare', () => prepare(s));
+    await s.step('prepare', () => prepare(s, { savedCallRule: true }));
     const booking = await s.step('Ada books', () => bookWithReminders(s));
 
     await s.step('"C" is answered with thanks and recorded', async () => {

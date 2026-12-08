@@ -1,9 +1,10 @@
 /**
- * /admin/plan on an account's dashboard (treely.si/<name>/admin/plan): the plan, the trees it has pledged,
+ * /admin/plan on an account's dashboard (treely.si/<name>/admin/plan): the plan, the trees its meetings added,
  * and the way to Stripe to start it or manage billing. Jimi's own account has no plan and never sees this.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowRight, CreditCard, MailCheck, TreePine } from 'lucide-react';
+import { ArrowRight, CreditCard, MailCheck, Sprout } from 'lucide-react';
+import { TREE_PLAN_LINE } from '../../../shared/trees';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { dollars } from '../../../shared/accounts';
 import type { PublicPlan } from '../../../shared/types';
@@ -76,7 +77,7 @@ export default function PlanPage() {
       for (let i = 0; i < 10 && !cancelled; i++) {
         const now = await reload();
         if (now?.plan === 'active') {
-          toast.success('Thanks, your plan is running', `It plants ${now.treesPerMonth} trees every month.`);
+          toast.success('Thanks, your plan is running', TREE_PLAN_LINE);
           return;
         }
         await new Promise((r) => setTimeout(r, 800));
@@ -123,7 +124,7 @@ export default function PlanPage() {
   const needsPlan = plan.plan === 'pending' || plan.plan === 'canceled';
   return (
     <Page width="narrow">
-      <PageHeader title="Plan" description="What your booking page costs, and the trees it plants." meta={<Badge tone={label.tone}>{label.text}</Badge>} />
+      <PageHeader title="Plan" description="What your booking page costs, and the trees your meetings add up to." meta={<Badge tone={label.tone}>{label.text}</Badge>} />
 
       {!plan.verified ? (
         <Notice
@@ -160,10 +161,10 @@ export default function PlanPage() {
         ) : needsPlan ? (
           <>
             <h2 className="adm-panel__title">
-              Start your plan: {price} a month, which plants {plan.treesPerMonth} trees every month
+              Start your plan: {price} a month
             </h2>
             <p className="adm-panel__desc">
-              {plan.plan === 'canceled' ? 'Your plan has ended, so your booking page is closed. Start it again to open it.' : 'Your booking page opens as soon as your plan is running.'}
+              {plan.plan === 'canceled' ? 'Your plan has ended, so your booking page is closed. Start it again to open it.' : 'Your booking page opens as soon as your plan is running.'} {TREE_PLAN_LINE}
             </p>
             <div className="pl-plan__actions">
               <Button variant="primary" size="lg" onClick={() => go('checkout')} loading={busy === 'checkout'} disabled={!plan.verified || !plan.billingReady} iconRight={<ArrowRight size={18} />}>
@@ -178,7 +179,7 @@ export default function PlanPage() {
             <p className="adm-panel__desc">
               {plan.plan === 'past_due'
                 ? `Please update your card${plan.graceEndsAt ? ` by ${DATE.format(new Date(plan.graceEndsAt))}` : ''}. Your booking page stays open until then.`
-                : `${price} a month, which plants ${plan.treesPerMonth} trees every month.`}
+                : `${price} a month. ${TREE_PLAN_LINE}`}
             </p>
           </>
         )}
@@ -191,14 +192,12 @@ export default function PlanPage() {
         ) : null}
       </section>
 
-      {plan.plan !== 'free_code' ? (
-        <section className="adm-panel pl-trees" aria-label="Trees">
-          <TreePine size={26} aria-hidden="true" />
-          <p>
-            Your plan has pledged <strong data-testid="plan-trees">{number(plan.trees)}</strong> trees so far.
-          </p>
-        </section>
-      ) : null}
+      <section className="adm-panel pl-trees" aria-label="Trees">
+        <Sprout size={26} aria-hidden="true" />
+        <p>
+          <strong data-testid="plan-trees">{number(plan.trees)}</strong> {plan.trees === 1 ? 'tree' : 'trees'} through your meetings so far. One for every meeting your guests showed up to, counted a day after it ends.
+        </p>
+      </section>
 
       <section className="adm-panel pl-page">
         <h2 className="adm-panel__title">Your booking page</h2>

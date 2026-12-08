@@ -3,6 +3,7 @@
  * call, the defaults of the booking form, the email identity, and the dashboard password.
  * One draft with a save bar for everything except the password, which has its own button.
  */
+import { TREE_REMINDER_CALL } from '../../../shared/trees';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { KeyRound, Plus, Quote, Trash2 } from 'lucide-react';
@@ -490,7 +491,7 @@ export default function SettingsPage() {
         <figure className="st-script">
           <Quote size={16} aria-hidden="true" className="st-script__icon" />
           <blockquote>
-            Hi Sam, this is {assistantName}, an AI assistant calling for {ownerFull}. A quick reminder about your meeting tomorrow at 10:00 AM your time. Are you still able to make it?
+            Hi Sam, this is {assistantName}, an AI assistant calling for {ownerFull}. A quick reminder about your meeting tomorrow at 10:00 AM your time. {TREE_REMINDER_CALL} Are you still able to make it?
           </blockquote>
           <figcaption>How every reminder call begins.</figcaption>
         </figure>

@@ -187,8 +187,9 @@ export default defineSuite('public-short-links', { mockCreds: true }, async (t) 
       s.expect((event?.description ?? '').split('\n')[0], 'first line').toBe(`Booked through Eco Champions: ${s.shortUrl('pod')}`);
       s.expect((event?.attendees ?? []).map((a) => a.email), 'Ian is on it').toContain('ian@example.com');
     });
-    await s.step('the reminder call two hours before speaks for Eco Champions, with Jimi and Ian', async () => {
-      await s.setClock(`${TUESDAY}T13:00:00.000Z`);
+    // The Eco Champions meeting is made new by the set-up, so its call rings 5 minutes before (the new default).
+    await s.step('the reminder call 5 minutes before speaks for Eco Champions, with Jimi and Ian', async () => {
+      await s.setClock(`${TUESDAY}T14:55:00.000Z`);
       await s.runJobs();
       const [call] = await s.calls();
       s.expect(call?.record?.script?.brandName, 'brand on the call record').toBe('Eco Champions');

@@ -4,7 +4,8 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, CalendarClock, CalendarPlus, CircleAlert, CircleCheck, History, ThumbsUp } from 'lucide-react';
+import { ArrowLeft, CalendarClock, CalendarPlus, CircleAlert, CircleCheck, History, Sprout, ThumbsUp } from 'lucide-react';
+import { TREE_PLANTED, TREE_PROMISE } from '../../shared/trees';
 import { SHORT_LINKS, isShortName } from '../../shared/shortLinks';
 import type { CreateBookingResponse, GetBookingResponse, PublicBooking, PublicSite } from '../../shared/types';
 import { resolveTheme } from '../../shared/theme';
@@ -368,6 +369,19 @@ function ManageViews({ data, token, asHost, embed, view, onUpdated }: ViewProps)
         </div>
 
         <TimezoneBar zone={zone} onZoneChange={setZone} hour12={hour12} onHour12Change={setHour12} />
+
+        {/* The tree: promised to the guest before the meeting, and shown to everyone once it has been counted. */}
+        {booking.treePlanted && phase !== 'cancelled' ? (
+          <p className="bw-tree bw-tree--planted" data-testid="tree-planted">
+            <Sprout size={18} aria-hidden="true" />
+            <span>{TREE_PLANTED}</span>
+          </p>
+        ) : phase === 'upcoming' && !asHost ? (
+          <p className="bw-tree" data-testid="tree-promise">
+            <Sprout size={18} aria-hidden="true" />
+            <span>{TREE_PROMISE}</span>
+          </p>
+        ) : null}
 
         {problem ? (
           <div className="bw-notice bw-notice--error" role="alert">

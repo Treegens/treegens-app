@@ -1,6 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="15" fill="#0b1d14"/>
-  <rect x="13" y="16" width="38" height="35" rx="8" fill="none" stroke="#f2ede2" stroke-width="4.5"/>
-  <path d="M23 11v9M41 11v9" stroke="#f2ede2" stroke-width="4.5" stroke-linecap="round"/>
-  <path d="M23.5 34.5l6 6 11.5-12" fill="none" stroke="#5ede8e" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Treely"><defs><linearGradient id="tl-bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1d6140"/><stop offset="1" stop-color="#0b2b1c"/></linearGradient><linearGradient id="tl-leaf" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#3fcf7c"/><stop offset="1" stop-color="#b6f5c9"/></linearGradient></defs><rect width="64" height="64" rx="17" fill="url(#tl-bg)"/><circle cx="32" cy="32" r="21.5" fill="none" stroke="#f2ede2" stroke-opacity=".22" stroke-width="2.5"/><g fill="#f2ede2" fill-opacity=".55"><circle cx="32" cy="10.5" r="1.6"/><circle cx="53.5" cy="32" r="1.6"/><circle cx="10.5" cy="32" r="1.6"/></g><path d="M32 53V33" fill="none" stroke="#f2ede2" stroke-width="3.6" stroke-linecap="round"/><path d="M32 34C31 22 37 14.5 47 13.5C48.5 24 42.5 32.5 32 34Z" fill="url(#tl-leaf)"/><path d="M32 40C24.5 40.5 19 36.5 17.5 29.5C25 28.5 31 32.5 32 40Z" fill="#5ede8e"/></svg>

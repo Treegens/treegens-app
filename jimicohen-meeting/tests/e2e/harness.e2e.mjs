@@ -4,6 +4,7 @@
  * injection, due jobs, and a reminder call driven through the Twilio webhooks.
  */
 import { defineSuite } from './lib.mjs';
+import { callTwoHoursBefore } from './public-helpers.mjs';
 
 /** Monday 09:00 in London (GMT in November). Starter hours: Monday to Friday, 09:00 to 17:00. */
 const MONDAY = '2026-11-16T09:00:00.000Z';
@@ -19,6 +20,7 @@ async function prepare(s) {
   await s.setupAdmin({ timezone: 'Europe/London' });
   // Without a callback number no reminder call is placed (server/lib/voice.ts usableCallbackNumber).
   await s.apiOk('PUT', '/admin/site', { body: { assistant: { callbackNumber: '+12125550100' } } });
+  await callTwoHoursBefore(s);
   const page = await s.newPage({ signedIn: true, timezoneId: 'Europe/London', locale: 'en-GB' });
   const { result } = await s.connectGoogle(page, OWNER_GOOGLE, 'Europe/London', { start: { hostId: 'host_owner' } });
   s.expect(result.status, `google connect (${result.reason ?? 'no reason'})`).toBe('connected');

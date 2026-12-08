@@ -97,7 +97,8 @@ async function messageTraces(s, emails) {
 
 export default defineSuite('public-no-brand-leak', { mockCreds: true }, async (t) => {
   await t.scenario("with Eco Champions set up and edited, Jimi's own pages and messages show none of it", async (s) => {
-    await prepare(s);
+    // Jimi's own meetings keep the call two hours before that they were saved with.
+    await prepare(s, { savedCallRule: true });
     await s.apiOk('PUT', '/admin/hosts/host_owner', { body: { email: 'jimi@example.com' } });
     await s.apiOk('PUT', '/admin/site', { body: { profile: { name: 'Jimi Cohen', headline: 'Book time with Jimi', welcome: WELCOME } } });
 

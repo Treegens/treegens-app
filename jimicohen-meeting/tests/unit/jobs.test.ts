@@ -1,6 +1,7 @@
 import { DateTime } from 'luxon';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { newEventType } from '../../shared/defaults';
+import { DEFAULT_CALL_LEAD_MINUTES, defaultReminders, newEventType } from '../../shared/defaults';
+import { TREE_PROMISE, TREE_REMINDER, TREE_REMINDER_SMS } from '../../shared/trees';
 import type { Booking, EventType, Host, Job, ReminderRule } from '../../shared/types';
 import { hmacHex } from '../../server/lib/crypto';
 import type { KV } from '../../server/lib/ctx';
@@ -580,6 +581,9 @@ describe('runDueJobs: delivery', () => {
     expect(world.emails).toHaveLength(1);
     expect(world.emails[0].subject).toBe('Reminder: Intro call with Jimi Cohen is tomorrow at 11:30 PM GMT+3');
     expect(world.emails[0].text).toContain('A quick reminder that your Intro call with Jimi Cohen is tomorrow at 11:30 PM (East Africa Time).');
+    // Every reminder to the guest says why turning up counts.
+    expect(world.emails[0].text).toContain(TREE_REMINDER);
+    expect(world.emails[0].html).toContain(TREE_REMINDER);
     expect(world.emails[0].attachments).toBeUndefined();
 
     world.ctx.clock.set(at(START, -2 * HOUR + 30_000));
@@ -595,7 +599,7 @@ describe('runDueJobs: delivery', () => {
     await runDueJobs(world.ctx);
     const text = smsSpy.mock.calls[0][1].body;
     // close to the start the join link comes first
-    expect(text).toMatch(/^Hi Sam, a reminder: Intro call with Jimi Cohen is today at 11:30 PM GMT\+3\. Join: https:\/\/meet\.google\.com\/abc-defg-hij Change or cancel: https:\/\/jimicohen\.com\/meeting\/booking\/bkg_test1\?t=[0-9a-f]{64}$/);
+    expect(text).toMatch(/^Hi Sam, a reminder: Intro call with Jimi Cohen is today at 11:30 PM GMT\+3\. Show up, plant a tree\. Join: https:\/\/meet\.google\.com\/abc-defg-hij Change or cancel: https:\/\/jimicohen\.com\/meeting\/booking\/bkg_test1\?t=[0-9a-f]{64}$/);
     expect(text.length).toBeLessThanOrEqual(SMS_MAX_LENGTH);
 
     expect(await queue(world.ctx)).toEqual([]);
@@ -2150,6 +2154,81 @@ describe('reminders whose rule changed', () => {
 });
 
 // ───────────────────────── invitations, links and alerts ─────────────────────────
+
+describe('the tree, in what the guest is sent', () => {
+  it('the confirmation email promises it to the guest, and the host is not told the same', async () => {
+    const world = await makeWorld({ rules: [] });
+    await book(world);
+    await runDueJobs(world.ctx);
+    const invitee = world.emails.find((e) => e.to[0].includes('sam@example.com'))!;
+    expect(TREE_PROMISE).toBe('Show up, and one tree gets planted in your name through Treegens. Miss the meeting, and it does not.');
+    expect(invitee.text).toContain(TREE_PROMISE);
+    expect(invitee.html).toContain(TREE_PROMISE);
+    const host = world.emails.find((e) => e.to[0].includes('jimi@example.com'))!;
+    expect(host.text).not.toContain('tree');
+  });
+
+  it('a reminder text ends on it, and a cancellation or a host reminder never carries it', async () => {
+    const world = await makeWorld({ rules: [DEFAULT_RULES[3], { id: 'rem_host', enabled: true, channel: 'email', audience: 'host', trigger: 'before_start', offsetMinutes: 30 }] });
+    const booking = await book(world, {}, null);
+    world.ctx.clock.set(at(START, -15 * MIN));
+    await runDueJobs(world.ctx);
+    expect(smsSpy.mock.calls[0][1].body).toContain(`GMT+3. ${TREE_REMINDER_SMS} Join: `);
+    expect(TREE_REMINDER_SMS).toBe('Show up, plant a tree.');
+    expect(world.emails.map((e) => e.text).join('\n')).not.toContain('tree');
+    // A text with no room for the whole line goes without it: nothing is cut short, and no link is lost.
+    const other = await makeWorld({ rules: [DEFAULT_RULES[3]] });
+    await book(other, { eventTitle: 'Quarterly partnership review and planning session for the coming financial year' }, null);
+    other.ctx.clock.set(at(START, -15 * MIN));
+    await runDueJobs(other.ctx);
+    const crowded = smsSpy.mock.calls.at(-1)![1].body;
+    expect(crowded).toContain('Quarterly partnership review and planning session for the coming financial year');
+    expect(crowded).not.toContain('tree');
+    expect(crowded).toContain(`Join: ${MEET} Change or cancel: `);
+    expect(crowded.length).toBeLessThanOrEqual(SMS_MAX_LENGTH);
+    await saveBooking(world.ctx, { ...booking, status: 'cancelled' });
+    await enqueueJob(world.ctx, { type: 'message', bookingId: booking.id, dueAt: world.ctx.now().toISOString(), channel: 'email', audience: 'invitee', kind: 'cancelled' });
+    await runDueJobs(world.ctx);
+    expect(world.emails.at(-1)!.subject.startsWith('Cancelled:')).toBe(true);
+    expect(world.emails.at(-1)!.text).not.toContain('tree');
+  });
+});
+
+describe('the default reminder call: 5 minutes before', () => {
+  const call = defaultReminders().find((r) => r.channel === 'call')!;
+  // 3 PM for the guest (East Africa Time): inside calling hours, so the call keeps the rule's own moment.
+  const START = '2026-11-17T12:00:00.000Z';
+  const AFTERNOON = { start: START, end: at(START, 30 * MIN) };
+
+  it('a new meeting type starts with one call, 5 minutes before the start', () => {
+    expect(DEFAULT_CALL_LEAD_MINUTES).toBe(5);
+    expect(defaultReminders().filter((r) => r.channel === 'call')).toEqual([{ id: 'rem_call_5m', enabled: true, channel: 'call', audience: 'invitee', trigger: 'before_start', offsetMinutes: 5 }]);
+    expect(newEventType(TEST_NOW, { id: 'evt_x', slug: 'x', title: 'X' }).reminders).toEqual(defaultReminders());
+  });
+
+  it('is due exactly 5 minutes before, and rings on the first run after that', async () => {
+    const world = await makeWorld({ rules: [call] });
+    await book(world, AFTERNOON, null);
+    expect(await queue(world.ctx)).toEqual([`reminder/call/invitee @ ${at(START, -5 * MIN)}`]);
+    // A run just before it is due does nothing. The scheduled run comes every 2 minutes, so the next one is
+    // at most 2 minutes later: between 5 and 3 minutes before the start.
+    world.ctx.clock.set(at(START, -5 * MIN - 1000));
+    expect(await runDueJobs(world.ctx)).toEqual({ processed: 0, failed: 0, remaining: 0 });
+    expect(callSpy).not.toHaveBeenCalled();
+    world.ctx.clock.set(at(START, -3 * MIN - 1000));
+    expect(await runDueJobs(world.ctx)).toEqual({ processed: 1, failed: 0, remaining: 0 });
+    expect(callSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('never rings once the meeting has begun', async () => {
+    const world = await makeWorld({ rules: [call] });
+    await book(world, AFTERNOON, null);
+    world.ctx.clock.set(START);
+    await runDueJobs(world.ctx);
+    expect(callSpy).not.toHaveBeenCalled();
+    expect(await queue(world.ctx)).toEqual([]);
+  });
+});
 
 describe('composeBookingEmail: what the invitee receives', () => {
   it('sends no second invitation while Google is still retrying a failed write, and no CANCEL later', async () => {

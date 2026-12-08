@@ -573,9 +573,10 @@ describe('createBooking: a solo event', () => {
     const waiting = (await listJobs(ctx)).map((j) => `${j.kind}/${j.channel}@${j.dueAt}`);
     expect(waiting).toEqual([
       'reminder/email@2026-11-17T14:00:00.000Z',
-      'reminder/call@2026-11-18T12:00:00.000Z',
       'reminder/email@2026-11-18T13:00:00.000Z',
       'reminder/sms@2026-11-18T13:45:00.000Z',
+      // A new account's meetings ring 5 minutes before the start (defaultReminders).
+      'reminder/call@2026-11-18T13:55:00.000Z',
     ]);
   });
 
@@ -2425,6 +2426,16 @@ describe('confirmAttendance', () => {
     expect(again.attendance).toEqual({ confirmedAt: '2026-11-16T10:00:00.000Z', confirmedVia: 'sms' });
     expect(again.timeline.filter((t) => t.type === 'attendance_confirmed')).toHaveLength(1);
     expect((await toPublicBooking(ctx, again)).attendanceConfirmed).toBe(true);
+  });
+
+  it("tells the booking's own page that a tree was counted, and only then", async () => {
+    const ctx = await setup();
+    const { booking } = await createBooking(ctx, request());
+    expect(await toPublicBooking(ctx, booking)).not.toHaveProperty('treePlanted');
+    const counted = { ...booking, tree: { counted: true, at: NOW, month: '2026-11', op: 'tree_x' } };
+    expect((await toPublicBooking(ctx, counted)).treePlanted).toBe(true);
+    // Taken back after a no-show: the page says nothing about a tree.
+    expect(await toPublicBooking(ctx, { ...counted, tree: { ...counted.tree, counted: false } })).not.toHaveProperty('treePlanted');
   });
 
   it('names each way of confirming', async () => {

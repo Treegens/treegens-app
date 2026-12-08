@@ -216,8 +216,11 @@ All of this is done in the dashboard under **Integrations**, which has step-by-s
 ## Accounts for everyone (treely.si)
 
 Anyone can sign up at **https://treely.si/signup** and get booking pages of their own at `treely.si/<name>`. With the
-code **TREEGEN** (any capitals) the page is free for good. Otherwise the plan is **$9 a month, which plants 90 trees
-every month**, paid through Stripe. Jimi plants the trees through Treegens himself; the app only counts the pledge.
+code **TREEGEN** (any capitals) the page is free for good. Otherwise the plan is **$9 a month**, paid through Stripe.
+
+**One tree for every meeting that is attended**, credited to the person who booked it. The point is to give guests a
+reason to show up. This holds for every account, paid or free, and for Jimi's own. Jimi plants the trees through
+Treegens himself, in batches; the app only counts them (see "Trees" below).
 
 ### How it is put together
 
@@ -228,7 +231,7 @@ every month**, paid through Stripe. Jimi plants the trees through Treegens himse
 | Jimi's account | The default account: id `default`, name `jimi`, its data where it always was, unprefixed. Nothing moved. Its view of the store (`guardKV`) cannot read, write or list the registry or anyone's `t/` keys. |
 | Which account a request is for | `server/api.ts`. The app sends `X-Meeting-Account: <name>` with every API call from an account's pages. No header means Jimi's account (jimicohen.com/meeting, /meet, /pod). Addresses that cannot carry a header (images, the calendar file, the CSV export, Google's connect page, Twilio's webhooks) name the account in the path: `/meeting/api/a/<name>/...`. Twilio's webhooks never go by a header, Google's callback goes by its signed state (it starts with `<name>~`), Stripe's events by Stripe's own data. An unknown name answers 404. |
 | Per account | Links in emails, texts and invitations are built from `https://treely.si/<name>`. Keys for signing and sealing are derived per account (`server/lib/crypto.ts`), so a session, a manage link or a sealed key of one account is worthless for another. Each account has its own session cookie (`mtg_session_<id>`), so one browser can be signed in to several. |
-| The front end | One app. `/` is the platform's front page (with the trees pledged this month), `/signup`, `/signup/verify`, `/login`, and `/<name>/...` an account's pages, dashboard (`/<name>/admin`) and co-host links. `src/lib/mount.ts` reads which one from the address. The app's files stay under `/meeting/`. |
+| The front end | One app. `/` is the platform's front page (`src/platform/`: the deal, the reminder call, the price; no counter), `/signup`, `/signup/verify`, `/login`, and `/<name>/...` an account's pages, dashboard (`/<name>/admin`) and co-host links. `src/lib/mount.ts` reads which one from the address. The app's files stay under `/meeting/`. |
 | Netlify | The last rule of `netlify.toml` serves the app's page for any other address (not forced, so files, the short pages and the API win), and `https://treely.si/` gets the front page. The alias rules for `/jimi` and `/ecochampions` stay in the generated `_redirects`. Pages outside `/meeting` get the same Content Security Policy from a meta tag in `index.html`; an account's dashboard refuses to show inside a frame itself. |
 | Scheduled work | `runPlatformScheduled` (`server/cron.ts`): Jimi's account first (with the one-time moves, his alone), then the other accounts in turns within the same 25 seconds. A stored cursor (`platform/cron-cursor`) makes the accounts a run did not reach go first next time. Switched off accounts, and accounts that have not proven their email, are skipped, and so are accounts Jimi has not approved. |
 
@@ -258,7 +261,7 @@ shows each approval with a way to change it. Only Jimi's session can change an a
 out through Jimi's Resend only, at most 30 an hour of each kind.
 
 **Plans.** `free_code`, `pending` (signed up, not paid yet), `active`, `past_due` and `canceled`. A paid month
-(Stripe's `invoice.paid`) adds 90 trees to the account and to the total on the front page. A failed payment keeps the
+(Stripe's `invoice.paid`) keeps the plan running and adds no trees. A failed payment keeps the
 pages open for 7 days. A `pending` or `canceled` plan, a payment more than 7 days late, an unconfirmed email or an
 account switched off closes the public pages with a plain sentence; the dashboard stays open so the owner can put it
 right (its Plan page has "Start my plan" and "Manage billing"). Jimi's account is never billed. "Start my plan"
@@ -272,11 +275,45 @@ then goes only to the address the account signed up with. The accounts also
 use Jimi's Google app (one OAuth client for everyone). Twilio and Anthropic keys are each account's own: the
 environment's keys are never lent to an account.
 
+### Trees
+
+`server/lib/trees.ts`. The wording people read is in `shared/trees.ts`.
+
+- **The rule.** A booking counts as attended when it is confirmed (not cancelled), its end is at least 24 hours ago,
+  and the host has not marked it a no-show (Bookings, open one, **Mark as a no-show**). So the host has a day to say
+  that the guest did not come. Marking a no-show later takes the tree back; clearing one later gives it.
+- **Once per booking.** The booking carries the marker (`booking.tree`), written with compare-and-swap. The account's
+  tally is `trees/state` in the account's own part of the store: the total, a count per calendar month, and the last
+  few hundred change ids, so a change applied twice counts once. A change that is interrupted half way is finished by
+  the next scheduled run.
+- **The scheduled run** does the counting (every 2 minutes, `countAttendedTrees`). It reads one small record per
+  account, and the booking index only when a meeting can be due.
+- **No back-counting.** The first scheduled run after this went live stores a start marker (`startAt` in
+  `trees/state`). Meetings that ended before it never count. An account that signs up later starts at its first run.
+- **Where it shows.** The guest: a line on the confirmation page, in the confirmation email, in reminder emails, in
+  reminder texts when the text has room for it ("Show up, plant a tree."), and at the start of the reminder call; once the tree is counted, the booking's own page says "A tree was
+  planted for this meeting. Thank you for showing up." The host: Home and the Plan page, and two timeline lines on the
+  booking. Jimi: the Platform page, with the total to plant and a column per account.
+- **The old plan** added 90 trees to an account for every paid invoice. That stopped. What it had pledged stays on the
+  account record (`trees`, `treeMonths`, `paidInvoices`), is never added to, and the Platform page names it apart
+  ("Before this, paid months pledged ...") while it is above zero.
+
+### The reminder call
+
+A new meeting type (and a new account's starter meetings) starts with these reminders: an email 24 hours and 1 hour
+before, a text 15 minutes before, and **the AI assistant's call 5 minutes before** (`defaultReminders` in
+`shared/defaults.ts`). Meeting types that were saved before keep the rules they have. The call is due exactly 5
+minutes before the start and is placed by the first scheduled run after that, so the phone rings between 5 and 3
+minutes before; a job that comes up once the meeting has begun is dropped. It only rings for a guest who gave a number
+and agreed to the call, inside calling hours on the guest's clock (outside them it moves to when they open, or to the
+last calling hour before), and only when the account has its own Twilio number and a callback number.
+
 ### The Platform page
 
 Only on Jimi's dashboard: **Platform**, at `https://jimicohen.com/meeting/admin/platform`. It holds the Stripe secret
 key, the webhook signing secret and an optional price id (stored encrypted like the other keys, never shown again),
-the free code (on or off, and its text), whether sign-ups are open, the trees pledged, and every account (name,
+the free code (on or off, and its text), whether sign-ups are open, the trees to plant (the total of every account and
+Jimi's own, and this month's), and every account (name,
 address, email, plan, created, trees) with **Switch off** and **Switch on**. It also shows the webhook address to
 give Stripe.
 

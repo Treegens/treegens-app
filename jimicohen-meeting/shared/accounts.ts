@@ -8,8 +8,6 @@ import { SHORT_LINK_ALIASES, SHORT_LINK_NAMES } from './shortLinks';
 export const PLATFORM_NAME = 'Treely';
 /** What a plan costs, in cents of US dollars, every month. */
 export const PLAN_PRICE_CENTS = 900;
-/** Trees one paid month plants. */
-export const TREES_PER_MONTH = 90;
 /** How long a plan whose payment failed keeps its pages open. */
 export const PAST_DUE_GRACE_DAYS = 7;
 /** Jimi's account: the default one, with the data that was there before accounts existed. */

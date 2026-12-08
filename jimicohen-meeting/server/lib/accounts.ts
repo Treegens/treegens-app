@@ -20,17 +20,18 @@
  * rest of the server is an account's context (accountCtx).
  */
 import { isEmail } from './validate';
-import { normalizeSlug, PAST_DUE_GRACE_DAYS, PLAN_PRICE_CENTS, slugProblem, TREES_PER_MONTH } from '../../shared/accounts';
-import type { PlatformSettingsView, PublicPlan } from '../../shared/types';
+import { normalizeSlug, PAST_DUE_GRACE_DAYS, PLAN_PRICE_CENTS, slugProblem } from '../../shared/accounts';
+import type { PlatformSettingsView, PlatformTrees, PublicPlan } from '../../shared/types';
 import { hmacHex, open, randomId, randomToken, safeEqual, seal, sha256Hex } from './crypto';
 import { BASE_PATH, DEFAULT_ACCOUNT_ID, DEFAULT_ACCOUNT_SLUG, platformBaseUrl, type AccountRef, type Ctx, type Env } from './ctx';
 import { HttpError } from './http';
 import { getSecrets, getSite } from './repo';
 import { accountPrefix, guardKV, prefixKV } from './store';
+import { getTreeTotals, type TreeTotals } from './trees';
 
 // ───────────────────────── the product (shared/accounts.ts) ─────────────────────────
 
-export { PAST_DUE_GRACE_DAYS, PLAN_PRICE_CENTS, PLATFORM_NAME, TREES_PER_MONTH } from '../../shared/accounts';
+export { PAST_DUE_GRACE_DAYS, PLAN_PRICE_CENTS, PLATFORM_NAME } from '../../shared/accounts';
 const DAY_MS = 86_400_000;
 
 // ───────────────────────── the record ─────────────────────────
@@ -63,11 +64,14 @@ export interface Account {
   pastDueSince?: string | null;
   /** Stripe ids, and the `created` time (seconds) of the last event that set the plan, so an older event never undoes a newer one */
   stripe?: { customerId?: string; subscriptionId?: string; status?: string; statusAt?: number };
-  /** trees pledged so far: TREES_PER_MONTH for every paid month */
+  /**
+   * From the old plan, kept as it was and never added to: the trees paid months pledged (90 for each paid
+   * invoice). Trees are now counted per attended meeting, in the account's own store (server/lib/trees.ts).
+   */
   trees: number;
-  /** trees pledged per calendar month (UTC), "2026-12" → 90 */
+  /** from the old plan: trees pledged per calendar month (UTC) */
   treeMonths?: Record<string, number>;
-  /** the invoices already counted (newest last, a few kept), so a repeated invoice.paid never counts twice */
+  /** from the old plan: the invoices that were counted */
   paidInvoices?: string[];
   /** switched off on the Platform page: the pages close and scheduled work stops */
   disabledAt?: string | null;
@@ -404,50 +408,37 @@ export function accountOpenState(account: Account | 'default', nowMs: number): {
   }
 }
 
-/** The calendar month an instant falls in (UTC): "2026-12". */
-export function monthOf(date: Date): string {
-  return date.toISOString().slice(0, 7);
-}
-
-/** Trees pledged by every account together: all of them, and this month's. */
-export async function platformTrees(base: Ctx, accounts?: Account[]): Promise<{ total: number; thisMonth: number; payingAccounts: number }> {
+/**
+ * Trees counted for attended meetings on every account together, Jimi's included: each account's own tally
+ * (server/lib/trees.ts), read straight from its part of the store. `perAccount` is by account id.
+ */
+export async function platformTrees(base: Ctx, accounts?: Account[]): Promise<PlatformTrees & { perAccount: Record<string, number> }> {
   const all = accounts ?? (await listAccounts(base));
-  const month = monthOf(base.now());
+  const perAccount: Record<string, number> = {};
   let total = 0;
   let thisMonth = 0;
-  let paying = 0;
-  for (const a of all) {
-    total += Number.isFinite(a.trees) ? a.trees : 0;
-    thisMonth += a.treeMonths?.[month] ?? 0;
-    if (a.plan === 'active' || a.plan === 'past_due') paying++;
+  let pledgedBefore = 0;
+  const add = (t: TreeTotals): void => {
+    total += t.total;
+    thisMonth += t.thisMonth;
+  };
+  add(await getTreeTotals(defaultCtx(base)));
+  const READS = 16;
+  for (let i = 0; i < all.length; i += READS) {
+    const slice = all.slice(i, i + READS);
+    const totals = await Promise.all(slice.map((a) => (isAccountId(a.id) ? getTreeTotals({ ...base, kv: prefixKV(base.kv, accountPrefix(a.id)) }) : Promise.resolve({ total: 0, thisMonth: 0 }))));
+    slice.forEach((a, n) => {
+      perAccount[a.id] = totals[n].total;
+      add(totals[n]);
+      pledgedBefore += Number.isFinite(a.trees) && a.trees > 0 ? a.trees : 0;
+    });
   }
-  return { total, thisMonth, payingAccounts: paying };
-}
-
-const TREES_CACHE_KEY = 'platform/trees-cache';
-const TREES_CACHE_MS = 5 * 60_000;
-
-/**
- * platformTrees for the public front page, remembered for a few minutes: without it every visit would read
- * every account. A paid invoice forgets it (forgetPlatformTrees), so the total moves at once.
- */
-export async function cachedPlatformTrees(base: Ctx): Promise<{ total: number; thisMonth: number; payingAccounts: number }> {
-  const month = monthOf(base.now());
-  const kept = await base.kv.getJSON<{ at?: number; month?: string; value?: { total: number; thisMonth: number; payingAccounts: number } }>(TREES_CACHE_KEY);
-  const age = base.now().getTime() - (kept?.at ?? 0);
-  if (kept?.value && kept.month === month && age >= 0 && age < TREES_CACHE_MS) return kept.value;
-  const value = await platformTrees(base);
-  await base.kv.setJSON(TREES_CACHE_KEY, { at: base.now().getTime(), month, value }).catch(() => undefined);
-  return value;
-}
-
-export async function forgetPlatformTrees(base: Ctx): Promise<void> {
-  await base.kv.delete(TREES_CACHE_KEY).catch(() => undefined);
+  return { total, thisMonth, pledgedBefore, perAccount };
 }
 
 /** What the account's dashboard shows about its plan. */
-export function publicPlan(base: Ctx, account: Account | 'default', billingReady: boolean): PublicPlan {
-  if (account === 'default') return { isDefault: true, slug: DEFAULT_ACCOUNT_SLUG, plan: 'free_code', open: true, verified: true, approval: 'approved', trees: 0, treesPerMonth: TREES_PER_MONTH, priceCents: PLAN_PRICE_CENTS, billingReady, hasBilling: false };
+export function publicPlan(base: Ctx, account: Account | 'default', billingReady: boolean, trees = 0): PublicPlan {
+  if (account === 'default') return { isDefault: true, slug: DEFAULT_ACCOUNT_SLUG, plan: 'free_code', open: true, verified: true, approval: 'approved', trees, priceCents: PLAN_PRICE_CENTS, billingReady, hasBilling: false };
   const state = accountOpenState(account, base.now().getTime());
   const out: PublicPlan = {
     isDefault: false,
@@ -456,8 +447,7 @@ export function publicPlan(base: Ctx, account: Account | 'default', billingReady
     open: state.open,
     verified: !!account.verifiedAt,
     email: account.email,
-    trees: account.trees ?? 0,
-    treesPerMonth: TREES_PER_MONTH,
+    trees,
     priceCents: PLAN_PRICE_CENTS,
     billingReady,
     hasBilling: !!account.stripe?.customerId,

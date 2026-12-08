@@ -38,6 +38,7 @@ vi.mock('../../server/cron', () => ({ runScheduled: async () => ({}) }));
 import { handle } from '../../server/api';
 import { hostFromToken, sessionSetCookie } from '../../server/lib/auth';
 import { cancelBooking } from '../../server/lib/booking';
+import { countAttendedTrees } from '../../server/lib/trees';
 import { hmacHex, open, seal, sha256Hex } from '../../server/lib/crypto';
 import { GOOGLE_CALENDAR_SCOPES } from '../../server/lib/google';
 import { HttpError, matchPattern } from '../../server/lib/http';
@@ -1291,6 +1292,30 @@ describe('bookings', () => {
     const calls = vi.mocked(cancelBooking).mock.calls.length;
     expect((await errorOf(call(s, 'POST', '/admin/bookings/bk_missing/cancel', {}), 404)).code).toBe('not_found');
     expect(vi.mocked(cancelBooking).mock.calls.length).toBe(calls);
+  });
+
+  it('a no-show marked after the tree was counted takes the tree back, and clearing it gives it again', async () => {
+    const s = await seeded();
+    // Counting started two days ago; the meeting of yesterday ended more than 24 hours ago by now.
+    const began = hoursFromNow(-48);
+    await s.ctx.kv.setJSON('trees/state', { startAt: began, total: 0, months: {}, sweptTo: began, nextAt: began, ops: [], todo: [] });
+    s.ctx.clock.advance(2 * 3_600_000);
+    expect(await countAttendedTrees(s.ctx)).toMatchObject({ counted: 1 });
+    expect((await ok<AdminOverview>(call(s, 'GET', '/admin/overview'))).trees).toEqual({ total: 1, thisMonth: 1 });
+
+    const marked = await ok<{ booking: AdminBooking }>(call(s, 'POST', '/admin/bookings/bk_yesterday/no-show', { noShow: true }));
+    expect(marked.booking.timeline.map((t) => t.type)).toEqual(['created', 'tree_counted', 'marked_no_show', 'tree_removed']);
+    expect((await ok<AdminOverview>(call(s, 'GET', '/admin/overview'))).trees).toEqual({ total: 0, thisMonth: 0 });
+    // Marked again: nothing more is taken.
+    await ok(call(s, 'POST', '/admin/bookings/bk_yesterday/no-show', { noShow: true }));
+    expect((await ok<AdminOverview>(call(s, 'GET', '/admin/overview'))).trees.total).toBe(0);
+
+    const cleared = await ok<{ booking: AdminBooking }>(call(s, 'POST', '/admin/bookings/bk_yesterday/no-show', { noShow: false }));
+    expect(cleared.booking.timeline.at(-1)?.type).toBe('tree_counted');
+    expect((await ok<AdminOverview>(call(s, 'GET', '/admin/overview'))).trees.total).toBe(1);
+    // A meeting that just ended can be marked too: no tree was counted, and none is.
+    await ok(call(s, 'POST', '/admin/bookings/bk_now/no-show', { noShow: true }));
+    expect((await ok<AdminOverview>(call(s, 'GET', '/admin/overview'))).trees.total).toBe(1);
   });
 
   it('marks and clears a no-show, with a line in the timeline each time', async () => {

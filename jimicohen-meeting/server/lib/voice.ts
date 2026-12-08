@@ -27,6 +27,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { DateTime } from 'luxon';
 import { callbackProblem, DEFAULT_ASSISTANT } from '../../shared/defaults';
 import { isSiteView, viewFor } from '../../shared/brands';
+import { TREE_REMINDER_CALL } from '../../shared/trees';
 import type { AssistantSettings, Booking, CallRecord, Host, IanaZone, SendResult, SiteSettings } from '../../shared/types';
 import { cancelBooking, confirmAttendance } from './booking';
 import { randomId, sha256Hex } from './crypto';
@@ -520,9 +521,9 @@ export function callPhrases(s: CallScript, nowMs: number, purpose: 'reminder' | 
   return {
     when,
     reach,
-    greeting: `${hi}, ${intro}. ${testNote}A quick reminder about your ${about} ${when} your time. Are you still able to make it?`,
-    greetingConfirmed: `${hi}, ${intro}. ${testNote}A quick reminder about your ${about} ${when} your time. I have you down as coming. Is that still right?`,
-    reintroduce: `${hi}, ${intro}. I am calling with a quick reminder about your ${about} ${when} your time. Are you still able to make it?`,
+    greeting: `${hi}, ${intro}. ${testNote}A quick reminder about your ${about} ${when} your time. ${TREE_REMINDER_CALL} Are you still able to make it?`,
+    greetingConfirmed: `${hi}, ${intro}. ${testNote}A quick reminder about your ${about} ${when} your time. ${TREE_REMINDER_CALL} I have you down as coming. Is that still right?`,
+    reintroduce: `${hi}, ${intro}. I am calling with a quick reminder about your ${about} ${when} your time. ${TREE_REMINDER_CALL} Are you still able to make it?`,
     identity: `I am ${s.assistantName}, an AI assistant calling for ${caller}. I am calling about your ${about}${s.brandName ? ',' : ''} ${when} your time. Will you be able to make it?`,
     // "your Meeting with Jimi", never "your Meeting with Jimi with Jimi".
     repeat: `Of course. This is a reminder about your ${eventNamesEveryone(event, s.hostFirstNames) ? event : `${event} with ${s.hostFirstNames}`}, ${when} your time. Will you be able to make it?`,
