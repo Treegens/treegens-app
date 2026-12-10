@@ -8,7 +8,7 @@
  */
 import fs from 'node:fs';
 import { defineSuite } from './lib.mjs';
-import { callTwoHoursBefore } from './public-helpers.mjs';
+import { SMS_OPT_IN, callTwoHoursBefore } from './public-helpers.mjs';
 import { MONDAY, clearToasts, expectFieldProblem, expectToast, openBookingPage, offeredTimes, openPage, pngFile, saveBar } from './admin-helpers.mjs';
 
 const section = (page, title) => page.locator('section.adm-section').filter({ has: page.getByRole('heading', { name: title, level: 2, exact: true }) });
@@ -267,7 +267,7 @@ export default defineSuite('admin-settings', { mockCreds: true, env: { EMBED_BAS
       await visitor.locator('button.bw-slot').first().click();
       const form = visitor.getByRole('form', { name: 'Your details' });
       await form.getByLabel('Phone').fill(MOBILE);
-      const texts = form.getByRole('switch', { name: 'Text me the confirmation and reminders' });
+      const texts = form.getByRole('switch', { name: SMS_OPT_IN });
       const calls = form.getByRole('switch', { name: "Reminder call from Nia, Jimi's AI assistant" });
       await texts.waitFor();
       s.expect(await texts.getAttribute('aria-checked'), 'text reminders start off').toBe('false');
@@ -298,7 +298,7 @@ export default defineSuite('admin-settings', { mockCreds: true, env: { EMBED_BAS
       s.expect(notice, 'the notice to the owner').toMatchObject({ ok: true, replyTo: 'lise@example.com' });
       // What the invitee agreed to is kept with the booking, in the words they saw.
       const [stored] = await s.bookings({ invitee: { email: 'lise@example.com' } });
-      s.expect(stored.consent, 'consent kept with the booking').toMatchObject({ sms: true, call: true, text: 'By adding your number you agree that Jimi may text or call you about this meeting.' });
+      s.expect(stored.consent, 'consent kept with the booking').toMatchObject({ sms: true, call: true, text: `${SMS_OPT_IN} By adding your number you agree that Jimi may text or call you about this meeting.` });
     });
 
     await s.step('a reminder call that would come before the calling hours rings in the last calling hour the day before', async () => {

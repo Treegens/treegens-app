@@ -12,7 +12,7 @@ import type { Env } from '../../server/lib/ctx';
 import { getBooking, getCall, getEventTypeBySlug, getSecrets, getSite, getStoredSecrets, listJobs, saveEventType, saveSecrets, updateHost, updateSite } from '../../server/lib/repo';
 import { runDueJobs } from '../../server/lib/jobs';
 import { sendSms } from '../../server/lib/sms';
-import { checkTelnyxSignature, telnyxVoice } from '../../server/lib/telnyx';
+import { checkTelnyxSignature, telnyxDestinationProblem, telnyxVoice } from '../../server/lib/telnyx';
 import { blockNumber, computeTwilioSignature, isNumberBlocked } from '../../server/lib/twilio';
 import { startReminderCall } from '../../server/lib/voice';
 import { makeTestCtx, markSetUp, type TestCtx } from '../helpers/ctx';
@@ -538,6 +538,15 @@ describe('Telnyx reaches the US and Canada only', () => {
     expect(await sendSms(w.ctx, { to: '+14165550123', body: 'hi' })).toMatchObject({ ok: true, provider: 'telnyx' });
   });
 
+  it('the rule itself: +1 numbers in the US or Canada, and not premium 900 or an area code not in use', () => {
+    expect(telnyxDestinationProblem('+14155552671')).toBeNull();
+    expect(telnyxDestinationProblem('+14165550123')).toBeNull();
+    expect(telnyxDestinationProblem('+16045550123')).toBeNull();
+    for (const number of ['+19005550123', '+19765550123', '+18765550123', '+33612345678', '+447911123456', '+1415555267']) {
+      expect(telnyxDestinationProblem(number), number).toBe('outside_us_canada');
+    }
+  });
+
   it('places no call outside the US and Canada and says why on the booking', async () => {
     const w = await world();
     const booking = await book(w.ctx, { phone: '+33612345678' });
@@ -617,14 +626,23 @@ describe('Telnyx webhooks without our call id', () => {
     const w = await world();
     const res = await post(w, telnyxForm('/telnyx/voice/inbound', { CallSid: 'v3:unknown00001', AccountSid: ACCOUNT_SID, From: TELNYX_NUMBER, To: PHONE }, KEY, w.ctx.now()));
     expect(res.xml).toMatch(/<Response><Hangup\/><\/Response>$/);
+    // Nor does one to the number of a reminder call under way, when it names another call.
+    const { callId, base } = await ringing(w);
+    await voice(w, 'start', callId, { ...base, CallStatus: 'in-progress' });
+    const turns = (await getCall(w.ctx, callId))!.turns.length;
+    const other = await post(w, telnyxForm('/telnyx/voice/inbound', { ...base, CallSid: 'v3:unknown00002' }, KEY, w.ctx.now()));
+    expect(other.xml).toMatch(/<Response><Hangup\/><\/Response>$/);
+    expect((await getCall(w.ctx, callId))!.turns).toHaveLength(turns);
   });
 
   it('a status at the bare status address updates the call it names', async () => {
     const w = await world();
     const { callId, base } = await ringing(w);
-    // A status for some other call changes nothing.
+    await voice(w, 'start', callId, { ...base, CallStatus: 'in-progress' });
+    // A status for some other call changes nothing: another number, or the same number under another call id.
     await post(w, telnyxForm('/telnyx/voice/status', { CallSid: 'v3:someoneelse01', AccountSid: ACCOUNT_SID, From: TELNYX_NUMBER, To: '+14155550000', CallStatus: 'completed' }, KEY, w.ctx.now()));
-    expect(await getCall(w.ctx, callId)).toMatchObject({ status: 'queued', ended: false });
+    await post(w, telnyxForm('/telnyx/voice/status', { CallSid: 'v3:someoneelse02', AccountSid: ACCOUNT_SID, From: TELNYX_NUMBER, To: PHONE, CallStatus: 'completed' }, KEY, w.ctx.now()));
+    expect(await getCall(w.ctx, callId)).toMatchObject({ status: 'in_progress', ended: false });
     const res = await post(w, telnyxForm('/telnyx/voice/status', { ...base, CallStatus: 'no-answer', CallDuration: '0' }, KEY, w.ctx.now()));
     expect(res.status).toBeLessThan(300);
     expect(await getCall(w.ctx, callId)).toMatchObject({ status: 'no_answer', ended: true });

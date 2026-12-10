@@ -17,7 +17,7 @@ import { IS_ACCOUNT } from '../../lib/mount';
 import { PLATFORM_NAME } from '../../../shared/accounts';
 import { accountsNeedingReconnect, allAccounts, extraAccounts } from '../../lib/googleAccounts';
 import { OtherGoogleAccounts, accountsSummary, removalLines, type AccountsApi } from '../components/GoogleAccounts';
-import { Button, Checkbox, ConfirmDialog, Field, Input, RadioGroup, SegmentedControl, Select, Skeleton, useToast } from '../../ui';
+import { Button, Checkbox, ConfirmDialog, Field, Input, RadioGroup, SegmentedControl, Select, Skeleton, Switch, useToast } from '../../ui';
 import { Notice, Page, PageHeader } from '../components/Page';
 import { IntegrationCard, IxBlock, useIntegrationTest } from '../components/x/IntegrationCard';
 import type { IntegrationStatus } from '../components/x/IntegrationCard';
@@ -854,7 +854,8 @@ function telnyxStatus(t: NonNullable<IntegrationsStatus['telnyx']>, site: SiteSe
   if (!t.apiKeyMasked) return { tone: 'neutral', label: 'Not set up' };
   if (!t.configured) return { tone: 'warning', label: 'Needs a phone number' };
   if (!t.calls) return { tone: 'warning', label: 'Texts only' };
-  return callback ? { tone: 'warning', label: 'Calls need a callback number' } : { tone: 'success', label: 'Connected' };
+  if (callback) return { tone: 'warning', label: 'Calls need a callback number' };
+  return t.smsEnabled ? { tone: 'success', label: 'Connected' } : { tone: 'success', label: 'Calls on, texts off' };
 }
 
 /** The API address the services post to: this account's own. */
@@ -873,6 +874,8 @@ function PhoneCard({ open, onToggle }: CardProps) {
   const line = phoneLine(data.integrations);
   const [switching, setSwitching] = useState(false);
   const assistant = data.site.assistant.name;
+  // TELNYX_API_KEY in the deployment settings chooses Telnyx; the switch then cannot change it.
+  const envChoice = !!data.integrations.environment?.telnyx?.apiKey;
   const status = line.provider === 'telnyx' ? telnyxStatus(data.integrations.telnyx ?? { configured: false, calls: false }, data.site) : twilioStatus(data.integrations.twilio, data.site);
 
   const choose = async (provider: PhoneProvider) => {
@@ -905,13 +908,14 @@ function PhoneCard({ open, onToggle }: CardProps) {
         <SegmentedControl<PhoneProvider>
           aria-label="Phone service"
           value={line.provider}
-          disabled={switching}
+          disabled={switching || envChoice}
           onChange={(value) => void choose(value)}
           options={[
             { value: 'twilio', label: 'Twilio' },
             { value: 'telnyx', label: 'Telnyx' },
           ]}
         />
+        {envChoice ? <p className="ix-text">Telnyx is chosen in your deployment settings (TELNYX_API_KEY).</p> : null}
       </div>
       {line.provider === 'telnyx' ? <TelnyxSetup /> : <TwilioSetup />}
     </IntegrationCard>
@@ -1205,9 +1209,32 @@ function TelnyxSetup() {
     }
   };
 
+  const [switchingTexts, setSwitchingTexts] = useState(false);
+  const smsOn = t.smsEnabled === true;
+  const setTexts = async (on: boolean) => {
+    if (switchingTexts) return;
+    setSwitchingTexts(true);
+    try {
+      apply.integrations(await saveIntegrations({ telnyx: { smsEnabled: on } }));
+      toast.success(on ? 'Texts switched on' : 'Texts switched off', on ? 'Reminder texts go out through Telnyx.' : 'No texts go out through Telnyx. Calls are not affected.');
+    } catch (e) {
+      toast.error('Texts were not switched', errorMessage(e));
+    } finally {
+      setSwitchingTexts(false);
+    }
+  };
+
   const toClean = cleanPhone(to);
   const toValid = E164.test(toClean);
-  const fixedNames = [env?.apiKey && 'TELNYX_API_KEY', env?.fromNumber && 'TELNYX_FROM_NUMBER', env?.applicationId && 'TELNYX_APPLICATION_ID', env?.publicKey && 'TELNYX_PUBLIC_KEY'].filter(Boolean).join(', ');
+  const fixedNames = [
+    env?.apiKey && 'TELNYX_API_KEY',
+    env?.fromNumber && 'TELNYX_FROM_NUMBER',
+    env?.applicationId && 'TELNYX_TEXML_APP_ID',
+    env?.publicKey && 'TELNYX_PUBLIC_KEY',
+    env?.messagingProfileId && 'TELNYX_MESSAGING_PROFILE_ID',
+  ]
+    .filter(Boolean)
+    .join(', ');
 
   return (
     <>
@@ -1280,7 +1307,7 @@ function TelnyxSetup() {
             </div>
             <div className="adm-grid2">
               <Field label="Messaging Profile ID" optional hint="Texts go out with this profile when it is set." error={profileInvalid ? 'Copy the ID from the profile, for example 0f512bda-ae1e-4597-8e11-e5f5686b97d3.' : fields['telnyx.messagingProfileId']}>
-                <Input autoComplete="off" spellCheck={false} value={profile} placeholder="0f512bda-..." onChange={(e) => edit(setProfile, 'telnyx.messagingProfileId')(e.target.value)} />
+                <Input autoComplete="off" spellCheck={false} value={profile} placeholder="0f512bda-..." disabled={!!env?.messagingProfileId} onChange={(e) => edit(setProfile, 'telnyx.messagingProfileId')(e.target.value)} />
               </Field>
               <Field label="Account ID" optional hint="Found from the API key when left empty." error={accountInvalid ? 'An account ID looks like 6a9a7976-012e-45d2-9258-6f5dc68d861e.' : fields['telnyx.accountSid']}>
                 <Input autoComplete="off" spellCheck={false} value={accountSid} placeholder="Found automatically" onChange={(e) => edit(setAccountSid, 'telnyx.accountSid')(e.target.value)} />
@@ -1301,19 +1328,34 @@ function TelnyxSetup() {
         </Step>
       </Steps>
 
+      <IxBlock title="Texts through Telnyx">
+        {!smsOn ? (
+          <Notice tone="warning" title="Texts are switched off until 10DLC approval">
+            No text goes out through Telnyx, so a reminder text is skipped and its booking says why. Reminder calls are not affected. Switch texts on once Telnyx has approved your number for texting.
+          </Notice>
+        ) : null}
+        <Switch
+          checked={smsOn}
+          disabled={!t.configured || switchingTexts || !!env?.smsEnabled}
+          onChange={(on) => void setTexts(on)}
+          label="Send texts through Telnyx"
+          description={env?.smsEnabled ? 'Set in your deployment settings (TELNYX_SMS_ENABLED).' : !t.configured ? 'Save your Telnyx details first.' : 'Calls and texts go only to numbers in the US and Canada.'}
+        />
+      </IxBlock>
+
       <IxBlock title="Send a test">
         <div className="ix-test">
           <Field label="Your mobile number" className="ix-test__field" error={toClean !== '' && !toValid ? 'Use the international format, for example +14155550123.' : undefined}>
             <Input type="tel" inputMode="tel" autoComplete="tel" value={to} placeholder="+14155550123" onChange={(e) => setTo(e.target.value)} />
           </Field>
-          <Button variant="secondary" iconLeft={<MessageSquareText size={15} />} disabled={!t.configured || !toValid || test.status === 'running'} onClick={() => void runTest({ channel: 'sms', to: toClean })}>
+          <Button variant="secondary" iconLeft={<MessageSquareText size={15} />} disabled={!t.configured || !smsOn || !toValid || test.status === 'running'} onClick={() => void runTest({ channel: 'sms', to: toClean })}>
             Send test text
           </Button>
           <Button variant="secondary" iconLeft={<PhoneCall size={15} />} disabled={!t.calls || !toValid || test.status === 'running'} onClick={() => void runTest({ channel: 'call', to: toClean })}>
             Call me
           </Button>
         </div>
-        {!t.configured ? <p className="ix-text">Save your Telnyx details first.</p> : !t.calls ? <p className="ix-text">A test call needs the TeXML Application ID and the public key. Texts can be tested now.</p> : null}
+        {!t.configured ? <p className="ix-text">Save your Telnyx details first.</p> : !smsOn ? <p className="ix-text">A test text needs texts switched on above.{t.calls ? ' A test call works now.' : ''}</p> : !t.calls ? <p className="ix-text">A test call needs the TeXML Application ID and the public key. Texts can be tested now.</p> : null}
         <TestResult state={test} />
       </IxBlock>
 

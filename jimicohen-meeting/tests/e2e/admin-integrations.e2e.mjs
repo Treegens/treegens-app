@@ -532,9 +532,20 @@ export default defineSuite('admin-integrations', { mockCreds: false }, async (t)
       s.expect(answers.some((text) => text.includes(TELNYX_KEY)), 'the API key in any answer').toBe(false);
     });
 
-    await s.step('the test text goes through Telnyx', async () => {
+    await s.step('texts start switched off until 10DLC approval; switched on, the test text goes through Telnyx', async () => {
       await s.clearOutbox();
+      const texts = card().getByRole('switch', { name: 'Send texts through Telnyx' });
+      s.expect(await texts.getAttribute('aria-checked'), 'texts switch').toBe('false');
+      await card().getByText('Texts are switched off until 10DLC approval').waitFor();
       await card().getByLabel('Your mobile number').fill(MOBILE);
+      s.expect(await card().getByRole('button', { name: 'Send test text' }).isDisabled(), 'test text while texts are off').toBe(true);
+      s.expect((await status()).telnyx?.smsEnabled, 'texts off in the status').toBe(false);
+      await texts.click();
+      await expectToast(page, 'Texts switched on');
+      await clearToasts(page);
+      s.expect(await texts.getAttribute('aria-checked'), 'texts switch').toBe('true');
+      s.expect(await card().getByText('Texts are switched off until 10DLC approval').count(), 'the notice is gone').toBe(0);
+      s.expect((await status()).telnyx?.smsEnabled, 'texts on in the status').toBe(true);
       await card().getByRole('button', { name: 'Send test text' }).click();
       await result().getByText(`Test text sent to ${MOBILE} through Telnyx.`).waitFor();
       const [text] = await s.outbox({ kind: 'sms' });

@@ -5,7 +5,7 @@
  * the hosts was booked meanwhile through a different event type, or added something in Google.
  */
 import { defineSuite } from './lib.mjs';
-import { OWNER_GOOGLE, PHONE_TYPED, addCoHost, confirmBooking, createEventType, fillDetails, offeredSlots, openEvent, pickDay, pickSlot, prepare } from './public-helpers.mjs';
+import { OWNER_GOOGLE, PHONE_TYPED, SMS_OPT_IN, addCoHost, confirmBooking, createEventType, fillDetails, offeredSlots, openEvent, pickDay, pickSlot, prepare } from './public-helpers.mjs';
 
 const NEW_YORK = 'America/New_York';
 const WED_2PM = '2026-11-18T14:00:00.000Z';
@@ -21,7 +21,7 @@ async function formValues(page) {
     phone: await form.locator('input[type="tel"]').inputValue(),
     topic: await form.getByRole('textbox', { name: 'What would you like to talk about?' }).inputValue(),
     guests: await form.getByRole('list', { name: 'Guests added' }).getByRole('listitem').allInnerTexts(),
-    sms: await form.getByRole('switch', { name: 'Text me the confirmation and reminders' }).getAttribute('aria-checked'),
+    sms: await form.getByRole('switch', { name: SMS_OPT_IN }).getAttribute('aria-checked'),
   };
 }
 
@@ -64,7 +64,7 @@ export default defineSuite('public-conflicts', { mockCreds: true }, async (t) =>
       const country = form.getByRole('combobox', { name: 'Country calling code' });
       s.expect(await country.inputValue(), 'country guessed from the Paris zone').toBe('FR');
       await country.selectOption('US');
-      await fillDetails(bob, { phone: bobDetails.phone, sms: false });
+      await fillDetails(bob, { phone: bobDetails.phone, sms: true });
     });
 
     await s.step('Ada confirms first and gets the time', async () => {
@@ -103,7 +103,7 @@ export default defineSuite('public-conflicts', { mockCreds: true }, async (t) =>
       await pickSlot(bob, WED_230PM);
       await bob.getByRole('form', { name: 'Your details' }).waitFor();
       s.expect(await formValues(bob), 'form values after the refusal').toEqual(before);
-      s.expect(before, 'what he typed').toMatchObject({ name: 'Bob Builder', email: 'bob@example.com', phone: '(415) 555-2671', topic: 'Can we fix it?', sms: 'false' });
+      s.expect(before, 'what he typed').toMatchObject({ name: 'Bob Builder', email: 'bob@example.com', phone: '(415) 555-2671', topic: 'Can we fix it?', sms: 'true' });
       s.expect(before.guests.map((g) => g.trim()), 'guests').toEqual(['wendy@example.com']);
       await bob.locator('.bw-summary').getByText('3:30 – 3:45 PM').waitFor();
       // The notice belongs to the refused time. It is not shown on the form for the new one.

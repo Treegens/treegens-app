@@ -13,6 +13,7 @@ import {
   PHONE,
   PHONE_TYPED,
   PHONE_VIEWPORT,
+  SMS_OPT_IN,
   calendarReady,
   confirmBooking,
   fillDetails,
@@ -99,13 +100,17 @@ export default defineSuite('public-booking', { mockCreds: true }, async (t) => {
     await s.step('picks 11:00 AM and fills in the form', async () => {
       await pickSlot(page, START);
       const form = await fillDetails(page, { ...ADA, phone: PHONE_TYPED, guests: [GUEST], topic: TOPIC });
-      // The number is formatted while typing and both reminder switches start on, with the consent wording under them.
+      // The number is formatted while typing. The text checkbox starts unticked even on a site whose reminders
+      // start on (agreeing to texts is the visitor's own act); the call switch follows the site's default.
       s.expect(await form.locator('input[type="tel"]').inputValue(), 'phone as shown').toBe('(415) 555-2671');
-      s.expect(await form.getByRole('switch', { name: 'Text me the confirmation and reminders' }).getAttribute('aria-checked'), 'text reminders').toBe('true');
+      const texts = form.getByRole('switch', { name: SMS_OPT_IN });
+      s.expect(await texts.getAttribute('aria-checked'), 'text reminders start unticked').toBe('false');
+      await texts.click();
+      s.expect(await texts.getAttribute('aria-checked'), 'text reminders').toBe('true');
       // Email is set up and Google is connected, so the hint promises both.
       await form.getByText('Your confirmation and calendar invitation go here.').waitFor();
       s.expect(await form.getByRole('switch', { name: "Reminder call from Ava, Jimi's AI assistant" }).getAttribute('aria-checked'), 'reminder call').toBe('true');
-      await form.getByText("By adding your number you agree to receive reminder texts and an automated reminder call from Jimi's AI assistant about this meeting.").waitFor();
+      await form.getByText("By choosing the reminder call you agree to receive an automated reminder call from Jimi's AI assistant about this meeting.").waitFor();
       // The summary beside the form repeats the choice in the visitor's zone.
       const summary = page.locator('.bw-summary');
       await summary.getByText('Wednesday, November 18').waitFor();
@@ -151,7 +156,7 @@ export default defineSuite('public-booking', { mockCreds: true }, async (t) => {
         guests: [GUEST],
         answers: [{ questionId: 'q_topic', label: 'What would you like to talk about?', value: TOPIC }],
         location: { type: 'google_meet', label: 'Google Meet', joinUrl: /^https:\/\/meet\.google\.com\/[a-z]{3}-[a-z]{4}-[a-z]{3}$/ },
-        consent: { sms: true, call: true, at: '2026-11-16T09:00:00.000Z', text: /^By adding your number you agree .* from Jimi's AI assistant about this meeting\./ },
+        consent: { sms: true, call: true, at: '2026-11-16T09:00:00.000Z', text: `${SMS_OPT_IN} By choosing the reminder call you agree to receive an automated reminder call from Jimi's AI assistant about this meeting.` },
         attendance: {},
         rescheduleCount: 0,
         source: 'page',
@@ -382,7 +387,7 @@ export default defineSuite('public-booking', { mockCreds: true }, async (t) => {
       await form.getByText('Thursday, November 19').waitFor();
       await form.getByText('10:30 – 10:45 AM').waitFor();
       // With both switches off the consent wording is not shown: nothing is being agreed to.
-      s.expect(await form.getByText(/By adding your number you agree/).count(), 'consent text').toBe(0);
+      s.expect(await form.locator('.bw-reminders__consent').count(), 'consent text').toBe(0);
       s.expect(await overflowReport(page), 'form overflow').toMatchObject({ scrolls: false, offenders: [] });
       await s.screenshot(page, 'details form');
     });

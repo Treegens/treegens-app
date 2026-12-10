@@ -38,13 +38,10 @@ import { DeadlineError, isRestrictedNumber, withDeadline } from './twilio';
 
 // ───────────────────────── where Telnyx may call and text ─────────────────────────
 
-/** Area codes that bill the caller or carry no person (premium 900 and 976 information lines). */
-const PAID_AREA_CODES = new Set(['900', '976']);
-
 /**
  * Telnyx calls and texts go only to numbers in the United States and Canada: +1, a number libphonenumber
- * places in the US or Canada (so no other North American Numbering Plan country such as Jamaica), and not a
- * premium, shared cost or personal number. Null when the number may be used, else the skip reason.
+ * places in the US or Canada (so no other North American Numbering Plan country such as Jamaica, and no area
+ * code that is not in use), and not a premium (900), shared cost or personal number. Null when the number may be used, else the skip reason.
  */
 export function telnyxDestinationProblem(e164: string): 'outside_us_canada' | null {
   if (!/^\+1\d{10}$/.test(e164)) return 'outside_us_canada';
@@ -55,7 +52,7 @@ export function telnyxDestinationProblem(e164: string): 'outside_us_canada' | nu
   } catch {
     return 'outside_us_canada';
   }
-  if (PAID_AREA_CODES.has(e164.slice(2, 5)) || isRestrictedNumber(e164)) return 'outside_us_canada';
+  if (isRestrictedNumber(e164)) return 'outside_us_canada';
   return null;
 }
 

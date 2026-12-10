@@ -55,7 +55,8 @@ when that is set, and otherwise Netlify's own `URL` for the site, which is the s
 | `PUBLIC_BASE_URL` | yes | `https://jimicohen.com/meeting`. Every link in emails and texts is built from it. |
 | `EMBED_BASE_URL` | no | `https://jimicohen-meeting.netlify.app/meeting`. Used for embed snippets. Without it, Netlify's `URL` for the site is used, which is the same address. |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`, `ANTHROPIC_API_KEY`, `RESEND_API_KEY` | no | Optional. Provider keys are normally pasted in the dashboard under Integrations, where they are stored encrypted. A value set here wins over the dashboard. |
-| `TELNYX_API_KEY`, `TELNYX_APPLICATION_ID`, `TELNYX_FROM_NUMBER`, `TELNYX_PUBLIC_KEY`, `TELNYX_MESSAGING_PROFILE_ID`, `TELNYX_ACCOUNT_SID` | no | Optional, the same way: Telnyx's details (see "Texts and reminder calls through Telnyx" below). A value set here wins over the dashboard. Which service is in use (Twilio or Telnyx) is chosen under Integrations only. Like Twilio's, these are Jimi's account's alone and never lent to another account. |
+| `TELNYX_API_KEY`, `TELNYX_TEXML_APP_ID`, `TELNYX_FROM_NUMBER`, `TELNYX_PUBLIC_KEY`, `TELNYX_MESSAGING_PROFILE_ID` | no | Optional, the same way: Telnyx's API key (secret), TeXML Application ID, number in E.164, public key (base64, not secret) and Messaging Profile ID (see "Texts and reminder calls through Telnyx" below). A value set here wins over the dashboard. When `TELNYX_API_KEY` is set, Telnyx is the service in use for Jimi's account and the switch under Integrations is fixed. Like Twilio's, these are Jimi's account's alone and never lent to another account: other accounts use their dashboard settings. |
+| `TELNYX_SMS_ENABLED` | no | Texts through Telnyx are off until this is `true` (any other value, or unset with the dashboard switch off, keeps them off). While off, a reminder text through Telnyx is skipped and its booking says "texts switched off until 10DLC approval"; calls are not affected. Set it once the number's 10DLC registration is approved. Other accounts use the switch on their Integrations card. |
 | `ANTHROPIC_API_KEY` (note) | | Netlify's AI Gateway fills `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL` and `OPENAI_API_KEY` with its own values in every function unless the site sets them (measured on this site: a 366 character value equal to `NETLIFY_AI_GATEWAY_KEY`). The app only takes `ANTHROPIC_API_KEY` from the environment when it is a real Anthropic key (it starts with `sk-ant-`) and is not the gateway's value. Otherwise the key saved under Integrations is used, and the voice assistant always talks to `api.anthropic.com` directly. |
 | `MEETING_CLIENT_IP_HEADER` | no | Only when the app is reached through a proxy other than Netlify's: the header that carries the visitor's address. |
 
@@ -169,8 +170,11 @@ All of this is done in the dashboard under **Integrations**, which has step-by-s
   2. **Number**: one that does both voice and SMS. Texting US numbers needs A2P 10DLC registration (local number) or
      toll-free verification, as with Twilio.
   3. **Messaging Profile**: Messaging, create a profile, set its inbound webhook to
-     `https://jimicohen.com/meeting/api/telnyx/sms` (the default opt-out handling can stay on: Telnyx then answers
-     STOP, START and HELP itself, and the app keeps its own list too), and assign the number to it. Each text the app
+     `https://jimicohen.com/meeting/api/telnyx/sms` (POST), and assign the number to it. Telnyx's own opt-out handling
+     can stay on: the app still records STOP, STOPALL, UNSUBSCRIBE, CANCEL, END and QUIT (no more texts or calls),
+     START, UNSTOP and YES (texts again), and answers HELP and INFO with "Treely: appointment reminder texts for
+     meetings booked with ... Msg & data rates may apply. Reply STOP to opt out." When Telnyx has already answered a
+     keyword itself (it marks the text), the app does not answer a second time. Each text the app
      sends names its own delivery report address (`https://jimicohen.com/meeting/api/telnyx/sms/status`), so nothing
      else is needed for delivery reports.
   4. **Outbound Voice Profile**: Voice, Outbound Voice Profiles, one that allows the countries you call (as with
@@ -184,7 +188,24 @@ All of this is done in the dashboard under **Integrations**, which has step-by-s
      that a webhook really comes from Telnyx.
   7. Under Integrations, choose **Telnyx** on the switch, paste the API key, the number, the TeXML Application ID and
      the public key, and the Messaging Profile ID if texts should go out with it. The Account ID can stay empty: it is
-     looked up from the API key (`GET /v2/user_profile`). Then send a test text and a test call.
+     looked up from the API key (`GET /v2/user_profile`). Then send a test call. Texts stay switched off until the
+     10DLC registration is approved: then switch on **Send texts through Telnyx** on the card (for Jimi's account,
+     set `TELNYX_SMS_ENABLED=true`) and send a test text.
+
+  For Jimi's account the same values can come from the environment instead: `TELNYX_API_KEY`, `TELNYX_TEXML_APP_ID`,
+  `TELNYX_FROM_NUMBER`, `TELNYX_PUBLIC_KEY`, `TELNYX_MESSAGING_PROFILE_ID` and `TELNYX_SMS_ENABLED`. With
+  `TELNYX_API_KEY` set, Telnyx is in use. The three addresses to enter in the Telnyx portal are:
+  - TeXML Application, Webhook URL (POST): `https://jimicohen.com/meeting/api/telnyx/voice/inbound`
+  - TeXML Application, Status callback (POST): `https://jimicohen.com/meeting/api/telnyx/voice/status`
+  - Messaging Profile, inbound webhook (POST): `https://jimicohen.com/meeting/api/telnyx/sms`
+
+  The inbound address answers people who call the number (a short message and the callback number, then the call
+  ends). If one of our own reminder calls is answered there instead of at the address it was placed with, it gets
+  the live reminder conversation. The status address logs each status and updates the call it names, found by our
+  id, Telnyx's call id or the number called.
+
+  Telnyx calls and texts go only to numbers in the US and Canada (+1 with a US or Canadian area code; 900 and 976
+  premium numbers are refused). Anything else is skipped and the booking says why.
 
   Another account uses the same paths with its name: `https://treely.si/meeting/api/a/<name>/telnyx/voice/inbound`,
   `.../a/<name>/telnyx/voice/status` and `.../a/<name>/telnyx/sms` (the card shows the exact addresses). Every
@@ -202,6 +223,13 @@ All of this is done in the dashboard under **Integrations**, which has step-by-s
   Polly "Generative" voice as the same voice, Neural. Replies to texts go out as new
   messages, because Telnyx's messaging webhooks take no reply. Someone who calls the Telnyx number hears that it only
   places automated reminders and the callback number, and the call ends.
+- **Agreeing to texts on the booking form** (both services): the text reminder checkbox reads, word for word, "I agree
+  to receive appointment reminder texts from Treely. Msg & data rates may apply. Reply STOP to opt out." It always
+  starts unticked, and only people who tick it are texted. The reminder call is a separate switch with the site's
+  consent wording under it (Settings, Booking form); that switch still follows "Reminders on by default". The booking
+  keeps the words agreed to and the time (`consent.text`, `consent.at`). Saved meeting types keep their reminder
+  rules; new ones start with email 24 hours and 1 hour before, a text 15 minutes before and a call 5 minutes before,
+  and a text can be added at any time, 24 hours or 1 hour before included.
 - **Callback number** (Settings, AI assistant): every reminder call names who it is for in its first sentence and
   ends with "To reach Jimi, call ...", the voicemail too, as the US rules for artificial voice calls require
   (47 CFR 64.1200(b)). It cannot be the number placing the calls (Twilio's or Telnyx's). Without one no reminder call is placed, and Home and

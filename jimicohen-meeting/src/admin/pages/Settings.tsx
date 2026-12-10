@@ -508,13 +508,13 @@ export default function SettingsPage() {
           checked={draft.booking.reminderOptInDefault}
           onChange={(reminderOptInDefault) => set('booking', { reminderOptInDefault })}
           label="Start with reminders switched on"
-          description="When someone types a phone number, the text and call reminders are already ticked. They can untick them."
+          description="When someone types a phone number, the reminder call is already switched on. They can switch it off. The text reminder checkbox always starts unticked."
         />
         <Field
           label="Consent wording"
           hint={
             <>
-              Shown under the phone field. <code className="st-code">{'{{host_first_name}}'}</code> becomes your first name.
+              Shown under the reminder call switch. <code className="st-code">{'{{host_first_name}}'}</code> becomes your first name. The text reminder checkbox has its own fixed wording, which carriers require.
             </>
           }
           action={

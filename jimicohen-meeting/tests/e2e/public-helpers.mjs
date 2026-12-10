@@ -14,6 +14,8 @@ export const PHONE = '+14155552671';
 /** The number every reminder call gives for calling back (Settings, AI assistant), and how it is read to a US number. */
 export const CALLBACK = '+12125550100';
 export const REACH = 'To reach Jimi, call 2 1 2, 5 5 5, 0 1 0 0.';
+/** The text reminder checkbox on the booking form, word for word (shared/defaults.ts SMS_OPT_IN_TEXT). */
+export const SMS_OPT_IN = 'I agree to receive appointment reminder texts from Treely. Msg & data rates may apply. Reply STOP to opt out.';
 export const PHONE_VIEWPORT = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 };
 
 export const MINUTE = 60_000;
@@ -201,7 +203,7 @@ export async function fillDetails(page, { name, email, phone, sms, call, guests 
     await field.click();
     await field.pressSequentially(phone);
     for (const [wanted, label] of [
-      [sms, 'Text me the confirmation and reminders'],
+      [sms, SMS_OPT_IN],
       [call, /^Reminder call from /],
     ]) {
       if (wanted === undefined) continue;
