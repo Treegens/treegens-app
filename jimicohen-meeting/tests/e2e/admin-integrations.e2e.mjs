@@ -3,6 +3,7 @@
  * DEV_MOCK_CREDS): every card starts empty, credentials are pasted in the browser, the status
  * badges follow, each "Send test" reaches the mocked provider, and no secret ever comes back.
  */
+import { generateKeyPairSync } from 'node:crypto';
 import { defineSuite } from './lib.mjs';
 import { MONDAY, clearToasts, expectFieldProblem, expectToast, fieldProblem } from './admin-helpers.mjs';
 
@@ -14,6 +15,14 @@ const TWILIO_SID = `AC${'0123456789abcdef'.repeat(2)}`;
 const TWILIO_TOKEN = `e2eTwilioAuthToken${'0042'.repeat(3)}`;
 const TWILIO_NUMBER = '+15005550006';
 const ANTHROPIC_KEY = ['sk', 'ant', 'e2eAnthropicKeyValue0042'].join('-');
+const TELNYX_KEY = ['KEY0190', 'e2eTelnyxApiKeyValue', '0042'].join('_');
+const TELNYX_NUMBER = '+13125550199';
+const TELNYX_APP = '1293384261075731499';
+/** A real Ed25519 public key, as Telnyx's portal shows it: base64 of its 32 bytes. */
+const TELNYX_PUBLIC = (() => {
+  const der = generateKeyPairSync('ed25519').publicKey.export({ format: 'der', type: 'spki' });
+  return Buffer.from(der.subarray(der.length - 32)).toString('base64');
+})();
 const SECRETS = { GOOGLE_SECRET, RESEND_KEY, TWILIO_TOKEN, ANTHROPIC_KEY };
 const OWNER_GOOGLE = 'jimi@example.com';
 const MOBILE = '+14155552671';
@@ -452,6 +461,126 @@ export default defineSuite('admin-integrations', { mockCreds: false }, async (t)
       s.expect(await progress(), 'connections').toBe('0 of 4 connected');
       s.expect(await status(), 'status at the end').toMatchObject({ google: { configured: false, ownerConnected: false }, twilio: { configured: false }, anthropic: { configured: false }, email: { resolved: 'none', resendConfigured: false } });
       s.expect((await status()).google.clientIdMasked, 'masked client ID once the keys are gone').toBe(undefined);
+    });
+  });
+
+  await t.scenario('Telnyx: switch the phone service, paste its details, test a text and a call, and switch back', { reset: true }, async (s) => {
+    await s.setClock(MONDAY);
+    await s.setupAdmin({ timezone: 'UTC' });
+    const page = await s.newPage({ signedIn: true, viewport: { width: 1440, height: 900 } });
+    const answers = [];
+    page.on('response', (response) => {
+      if (!response.url().includes('/meeting/api/')) return;
+      response.text().then(
+        (text) => answers.push(text),
+        () => undefined,
+      );
+    });
+    const card = () => page.getByRole('region', { name: 'Texts and reminder calls', exact: true });
+    const badge = async () => (await card().locator('.ix-card__status').textContent()).trim();
+    const result = () => card().locator('.x-result');
+    const service = () => card().getByRole('radiogroup', { name: 'Phone service' });
+    const status = async () => s.apiOk('GET', '/admin/integrations');
+
+    await s.step('Twilio is the service in use until the owner switches', async () => {
+      await page.goto(s.url('/admin/integrations#twilio'));
+      await page.getByRole('heading', { name: 'Integrations', level: 1 }).waitFor();
+      s.expect(await service().getByRole('radio', { name: 'Twilio' }).getAttribute('aria-checked'), 'Twilio chosen').toBe('true');
+      await card().getByLabel('Your Twilio number').waitFor();
+      await card().getByText('Twilio sends reminder texts and places the calls Ava makes.').waitFor();
+      s.expect((await status()).phone, 'the phone service').toEqual({ provider: 'twilio', configured: false, calls: false });
+    });
+
+    await s.step('switching to Telnyx shows its steps and the exact webhook addresses', async () => {
+      await service().getByRole('radio', { name: 'Telnyx' }).click();
+      await expectToast(page, 'Telnyx is now in use');
+      await clearToasts(page);
+      s.expect(await service().getByRole('radio', { name: 'Telnyx' }).getAttribute('aria-checked'), 'Telnyx chosen').toBe('true');
+      await card().getByText('Telnyx sends reminder texts and places the calls Ava makes.').waitFor();
+      s.expect(await badge(), 'badge').toBe('Not set up');
+      s.expect(await card().getByLabel('Your Twilio number').count(), 'Twilio fields hidden').toBe(0);
+      const api = (await status()).apiBaseUrl;
+      s.expect(await card().getByLabel('Webhook URL (someone calls your number)').inputValue(), 'voice webhook').toBe(`${api}/telnyx/voice/inbound`);
+      s.expect(await card().getByLabel('Status callback URL').inputValue(), 'status callback').toBe(`${api}/telnyx/voice/status`);
+      s.expect(await card().getByLabel('Messaging Profile webhook (texts people send)').inputValue(), 'messaging webhook').toBe(`${api}/telnyx/sms`);
+      s.expect((await status()).phone, 'the phone service').toEqual({ provider: 'telnyx', configured: false, calls: false });
+      s.expect(await card().getByRole('button', { name: 'Send test text' }).isDisabled(), 'test text before anything is saved').toBe(true);
+      await s.screenshot(page, 'telnyx card from nothing');
+    });
+
+    await s.step('bad values land on their fields; good ones are saved and the key never comes back', async () => {
+      const appId = card().getByLabel('TeXML Application ID');
+      const publicKey = card().getByLabel('Public key');
+      await card().getByLabel('Telnyx API key').fill(TELNYX_KEY);
+      await card().getByLabel('Your Telnyx number').fill('555 0199');
+      await expectFieldProblem(s, card().getByLabel('Your Telnyx number'), 'Use the international format, for example +14155550123.', 'problem on the number');
+      await appId.fill('app-1');
+      await expectFieldProblem(s, appId, 'A TeXML Application ID is a long number.', 'problem on the application');
+      await publicKey.fill('too-short');
+      await expectFieldProblem(s, publicKey, 'Copy the whole key: 44 characters ending in =.', 'problem on the public key');
+      s.expect(await card().getByRole('button', { name: 'Save Telnyx details' }).isDisabled(), 'save with bad values').toBe(true);
+
+      await card().getByLabel('Your Telnyx number').fill('+1 (312) 555-0199');
+      await appId.fill(TELNYX_APP);
+      await publicKey.fill(TELNYX_PUBLIC);
+      await card().getByRole('button', { name: 'Save Telnyx details' }).click();
+      await expectToast(page, 'Telnyx saved');
+      await clearToasts(page);
+      await s.eventually(async () => s.expect(await badge(), 'badge').toBe('Calls need a callback number'));
+      s.expect((await status()).telnyx, 'Telnyx status').toMatchObject({ configured: true, calls: true, applicationId: TELNYX_APP, fromNumber: TELNYX_NUMBER, publicKey: TELNYX_PUBLIC });
+      s.expect(await card().getByLabel('Your Telnyx number').inputValue(), 'number shown after saving').toBe(TELNYX_NUMBER);
+      s.expect(answers.some((text) => text.includes(TELNYX_KEY)), 'the API key in any answer').toBe(false);
+    });
+
+    await s.step('the test text goes through Telnyx', async () => {
+      await s.clearOutbox();
+      await card().getByLabel('Your mobile number').fill(MOBILE);
+      await card().getByRole('button', { name: 'Send test text' }).click();
+      await result().getByText(`Test text sent to ${MOBILE} through Telnyx.`).waitFor();
+      const [text] = await s.outbox({ kind: 'sms' });
+      s.expect(text, 'the test text').toMatchObject({ service: 'telnyx', ok: true, to: MOBILE, from: TELNYX_NUMBER, body: /texts are working/ });
+      // Without a callback number, the test call says what is missing and nothing rings.
+      await card().getByRole('button', { name: 'Call me' }).click();
+      await result().getByText('Reminder calls need a callback number first: every call ends by saying a number people can call back on, and it cannot be your Telnyx number. Add it in Settings, under AI assistant.').waitFor();
+      s.expect(await s.outbox({ kind: 'call' }), 'calls placed').toEqual([]);
+    });
+
+    await s.step('with a callback number, the test call goes through Telnyx and speaks TeXML', async () => {
+      await s.apiOk('PUT', '/admin/site', { body: { assistant: { callbackNumber: '+12125550100' } } });
+      await page.reload();
+      await page.getByRole('heading', { name: 'Integrations', level: 1 }).waitFor();
+      await s.eventually(async () => s.expect(await badge(), 'badge').toBe('Connected'));
+      await card().getByLabel('Your mobile number').fill(MOBILE);
+      await card().getByRole('button', { name: 'Call me' }).click();
+      await result().getByText(`Calling ${MOBILE} now through Telnyx. Ava will say it is a test call, and nothing will be changed.`).waitFor();
+      const [placed] = await s.outbox({ kind: 'call' });
+      s.expect(placed, 'the test call').toMatchObject({ service: 'telnyx', ok: true, to: MOBILE, from: TELNYX_NUMBER });
+      const [call] = await s.calls();
+      s.expect(call.provider, 'placed by').toBe('telnyx');
+      const spoken = await s.telnyxVoice(call, 'start');
+      s.expect(spoken.status, 'status of the voice webhook').toBe(200);
+      s.expect(spoken.listens, 'listens for an answer').toBe(true);
+      s.expect(spoken.xml, 'the TeXML Gather').not.toContain('actionOnEmptyResult');
+      s.expect(spoken.said, 'what the assistant says').toMatch(/Ava/);
+      s.expect(spoken.said, 'what the assistant says').toMatch(/test/i);
+      for (const [width, height] of [[1280, 900], [390, 844]]) {
+        await page.setViewportSize({ width, height });
+        await service().scrollIntoViewIfNeeded();
+        await s.screenshot(page, `telnyx card connected at ${width}`);
+        s.expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `no sideways scrolling at ${width}`).toBe(true);
+      }
+      await page.setViewportSize({ width: 1440, height: 900 });
+    });
+
+    await s.step('switching back to Twilio keeps the Telnyx details, unused', async () => {
+      await service().getByRole('radio', { name: 'Twilio' }).click();
+      await expectToast(page, 'Twilio is now in use');
+      await card().getByLabel('Your Twilio number').waitFor();
+      s.expect(await badge(), 'badge').toBe('Not set up');
+      const now = await status();
+      s.expect(now.phone, 'the phone service').toEqual({ provider: 'twilio', configured: false, calls: false });
+      s.expect(now.telnyx, 'Telnyx kept').toMatchObject({ configured: true, calls: true });
+      s.expect((await s.apiOk('GET', '/public/site')).features, 'reminder channels offered to visitors').toMatchObject({ sms: false, calls: false });
     });
   });
 

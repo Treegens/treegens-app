@@ -521,7 +521,7 @@ async function platformProviders(base: Ctx): Promise<{ overrides: Env['overrides
  * The context of one account other than the default one. Its store is prefixed (it cannot name a key outside
  * `t/<id>/`), its keys for signing and sealing are its own (crypto.ts), its links point at
  * https://treely.si/<slug>, and only the platform's Google client and email are lent to it: the
- * environment's Twilio and Anthropic keys are not.
+ * environment's Twilio, Telnyx and Anthropic keys are not.
  */
 export async function accountCtx(base: Ctx, account: Account | 'default'): Promise<Ctx> {
   if (account === 'default') return defaultCtx(base);

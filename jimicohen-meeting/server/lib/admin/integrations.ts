@@ -12,6 +12,7 @@ import type {
   Host,
   IntegrationTestResponse,
   IntegrationsStatus,
+  PhoneProvider,
   Secrets,
   SendResult,
   SiteSettings,
@@ -24,7 +25,9 @@ import { accountsOf, findAccount, type AccountRef } from '../googleAccounts';
 import { getHost, getSecrets, getSite, getStoredSecrets, listHosts, saveSecrets, updateSite } from '../repo';
 import { sendSms } from '../sms';
 import { firstName } from '../templates';
-import { getTwilioAccount, normalizePhone, twilioFeatures } from '../twilio';
+import { phoneFeatures, phoneProvider } from '../phone';
+import { getTelnyxAccount, isTelnyxAccountSid, publicKeyFrom, telnyxFeaturesOf } from '../telnyx';
+import { getTwilioAccount, normalizePhone } from '../twilio';
 import { FieldErrors, isEmail, isPlainObject, requireObject } from '../validate';
 import { anthropicClient, askModel, DEFAULT_MODEL, MODEL_DEADLINE_SLACK_MS, MODEL_TIMEOUT_MS, modelRequest, parseModelMove, startReminderCall } from '../voice';
 import { type Bag, given } from './fields';
@@ -40,6 +43,7 @@ const KEY_TEST_TIMEOUT_MS = 15_000;
 export interface EnvironmentFlags {
   google: { clientId: boolean; clientSecret: boolean };
   twilio: { accountSid: boolean; authToken: boolean; fromNumber: boolean };
+  telnyx: { apiKey: boolean; applicationId: boolean; fromNumber: boolean; publicKey: boolean; messagingProfileId: boolean; smsEnabled: boolean };
   anthropic: { apiKey: boolean };
   resend: { apiKey: boolean };
 }
@@ -55,6 +59,14 @@ export function environmentFlags(ctx: Ctx): EnvironmentFlags {
   return {
     google: { clientId: isSet(o.googleClientId), clientSecret: isSet(o.googleClientSecret) },
     twilio: { accountSid: isSet(o.twilioAccountSid), authToken: isSet(o.twilioAuthToken), fromNumber: isSet(o.twilioFromNumber) },
+    telnyx: {
+      apiKey: isSet(o.telnyxApiKey),
+      applicationId: isSet(o.telnyxApplicationId),
+      fromNumber: isSet(o.telnyxFromNumber),
+      publicKey: isSet(o.telnyxPublicKey),
+      messagingProfileId: isSet(o.telnyxMessagingProfileId),
+      smsEnabled: isSet(o.telnyxSmsEnabled),
+    },
     anthropic: { apiKey: isSet(o.anthropicApiKey) },
     resend: { apiKey: isSet(o.resendApiKey) },
   };
@@ -70,7 +82,7 @@ function maskClientId(clientId: string): string {
 export async function integrationsStatus(ctx: Ctx, known?: { site?: SiteSettings; hosts?: Host[] }): Promise<IntegrationsView> {
   const site = known?.site ?? (await getSite(ctx));
   const hosts = known?.hosts ?? (await listHosts(ctx));
-  const [secrets, twilio, resolved] = await Promise.all([getSecrets(ctx), getTwilioAccount(ctx), resolveEmailProvider(ctx)]);
+  const [secrets, twilio, telnyx, resolved] = await Promise.all([getSecrets(ctx), getTwilioAccount(ctx), getTelnyxAccount(ctx), resolveEmailProvider(ctx)]);
   const owner = ownerOf(hosts, site);
 
   const google: IntegrationsStatus['google'] = {
@@ -91,6 +103,25 @@ export async function integrationsStatus(ctx: Ctx, known?: { site?: SiteSettings
     if (isSet(twilio.fromNumber)) twilioStatus.fromNumber = twilio.fromNumber;
     if (isSet(twilio.messagingServiceSid)) twilioStatus.messagingServiceSid = twilio.messagingServiceSid;
   }
+
+  // Telnyx: texts need the key and a number; calls also the TeXML Application and the public key (telnyx.ts).
+  const telnyxCan = telnyxFeaturesOf(telnyx);
+  const telnyxStatus: NonNullable<IntegrationsStatus['telnyx']> = { configured: telnyxCan.sms, calls: telnyxCan.calls };
+  if (telnyx) {
+    telnyxStatus.apiKeyMasked = maskMiddle(telnyx.apiKey);
+    if (isSet(telnyx.applicationId)) telnyxStatus.applicationId = telnyx.applicationId;
+    if (isSet(telnyx.fromNumber)) telnyxStatus.fromNumber = telnyx.fromNumber;
+    if (isSet(telnyx.messagingProfileId)) telnyxStatus.messagingProfileId = telnyx.messagingProfileId;
+    if (isSet(telnyx.accountSid)) telnyxStatus.accountSid = telnyx.accountSid;
+    telnyxStatus.smsEnabled = telnyx.smsEnabled === true;
+  }
+  // The public key is not a secret: it is shown so the owner can compare it with the portal's.
+  if (isSet(secrets.telnyx?.publicKey)) telnyxStatus.publicKey = secrets.telnyx!.publicKey;
+  const provider: PhoneProvider = secrets.phone?.provider === 'telnyx' ? 'telnyx' : 'twilio';
+  const phone: NonNullable<IntegrationsStatus['phone']> =
+    provider === 'telnyx'
+      ? { provider, configured: telnyxStatus.configured, calls: telnyxStatus.calls, ...(telnyxStatus.fromNumber ? { fromNumber: telnyxStatus.fromNumber } : {}) }
+      : { provider, configured: twilioStatus.configured, calls: twilioStatus.calls === true, ...(twilioStatus.fromNumber ? { fromNumber: twilioStatus.fromNumber } : {}) };
 
   // Gmail sends through the owner's Google connection. While that connection cannot be used
   // (the keys are gone, or Google wants a new sign-in) nothing goes out, and the dashboard has
@@ -114,6 +145,8 @@ export async function integrationsStatus(ctx: Ctx, known?: { site?: SiteSettings
     ...(isDefaultAccount(ctx) ? {} : { platform: { google: !!ctx.env.overrides?.googleClientId, email: !!ctx.env.overrides?.resendApiKey && !!ctx.env.platformFromEmail } }),
     google,
     twilio: twilioStatus,
+    telnyx: telnyxStatus,
+    phone,
     anthropic: { configured: isSet(secrets.anthropic?.apiKey), model: site.assistant?.model || DEFAULT_MODEL },
     email,
     environment: environmentFlags(ctx),
@@ -123,7 +156,7 @@ export async function integrationsStatus(ctx: Ctx, known?: { site?: SiteSettings
 // ───────────────────────── saving credentials ─────────────────────────
 
 interface SecretRule {
-  group: 'google' | 'twilio' | 'anthropic' | 'resend';
+  group: 'google' | 'twilio' | 'telnyx' | 'anthropic' | 'resend';
   key: string;
   test: (value: string) => boolean;
   message: string;
@@ -143,6 +176,12 @@ const SECRET_RULES: SecretRule[] = [
   { group: 'twilio', key: 'authToken', test: (v) => v.length >= 16 && v.length <= 128 && NO_SPACES.test(v), message: 'This does not look like a Twilio auth token. Copy it again from the Twilio Console.' },
   { group: 'twilio', key: 'fromNumber', test: (v) => /^\+[1-9]\d{6,14}$/.test(v), message: 'Use the international format for your Twilio number, for example +14155550123.' },
   { group: 'twilio', key: 'messagingServiceSid', test: (v) => /^MG[0-9a-zA-Z]{32}$/.test(v), message: 'A Messaging Service SID starts with MG and has 34 characters.' },
+  { group: 'telnyx', key: 'apiKey', test: (v) => v.length >= 20 && v.length <= 300 && NO_SPACES.test(v), message: 'This does not look like a Telnyx API key. Copy it again from the Telnyx portal, under API Keys.' },
+  { group: 'telnyx', key: 'applicationId', test: (v) => /^\d{6,30}$/.test(v), message: 'A TeXML Application ID is a long number. Copy it from the application in the Telnyx portal.' },
+  { group: 'telnyx', key: 'fromNumber', test: (v) => /^\+[1-9]\d{6,14}$/.test(v), message: 'Use the international format for your Telnyx number, for example +14155550123.' },
+  { group: 'telnyx', key: 'publicKey', test: (v) => publicKeyFrom(v) !== null, message: 'This does not look like a Telnyx public key. Copy it again from the Telnyx portal, under Keys and Credentials, Public Key.' },
+  { group: 'telnyx', key: 'messagingProfileId', test: (v) => isTelnyxAccountSid(v), message: 'A Messaging Profile ID looks like 0f512bda-ae1e-4597-8e11-e5f5686b97d3. Copy it from the profile in the Telnyx portal.' },
+  { group: 'telnyx', key: 'accountSid', test: (v) => isTelnyxAccountSid(v), message: 'An account ID looks like 6a9a7976-012e-45d2-9258-6f5dc68d861e.' },
   { group: 'anthropic', key: 'apiKey', test: (v) => v.startsWith('sk-ant-') && v.length >= 20 && v.length <= 300 && NO_SPACES.test(v), message: 'An Anthropic API key starts with sk-ant-. Copy it again from the Claude Console.' },
   { group: 'resend', key: 'apiKey', test: (v) => v.length >= 8 && v.length <= 200 && NO_SPACES.test(v), message: 'This does not look like a Resend API key. Copy it again from Resend.' },
 ];
@@ -176,6 +215,21 @@ export async function updateIntegrations(ctx: Ctx, body: unknown): Promise<Integ
     else changes.push({ rule, value });
   }
 
+  let provider: PhoneProvider | undefined;
+  if (given(update, 'phone')) {
+    const phone = update.phone;
+    if (!isPlainObject(phone) || (phone.provider !== 'twilio' && phone.provider !== 'telnyx')) errors.add('phone.provider', 'Choose Twilio or Telnyx.');
+    else if (isSet(ctx.env.overrides?.telnyxApiKey)) errors.add('phone.provider', 'Telnyx is chosen in your deployment settings (TELNYX_API_KEY). Remove it there to use Twilio.');
+    else provider = phone.provider;
+  }
+  // Texts through Telnyx: on or off (off until 10DLC approval). TELNYX_SMS_ENABLED, when set, decides instead.
+  let smsEnabled: boolean | undefined;
+  if (isPlainObject(update.telnyx) && given(update.telnyx, 'smsEnabled')) {
+    if (typeof update.telnyx.smsEnabled !== 'boolean') errors.add('telnyx.smsEnabled', 'Choose on or off.');
+    else if (ctx.env.overrides?.telnyxSmsEnabled !== undefined) errors.add('telnyx.smsEnabled', 'Set in your deployment settings (TELNYX_SMS_ENABLED).');
+    else smsEnabled = update.telnyx.smsEnabled;
+  }
+
   let model: string | undefined;
   const anthropic: Bag | null = isPlainObject(update.anthropic) ? update.anthropic : null;
   if (anthropic && given(anthropic, 'model')) {
@@ -185,7 +239,7 @@ export async function updateIntegrations(ctx: Ctx, body: unknown): Promise<Integ
   }
   errors.throwIfAny();
 
-  if (changes.length > 0) {
+  if (changes.length > 0 || provider !== undefined || smsEnabled !== undefined) {
     // What the owner saved, without environment values on top: those must never end up in storage.
     const stored = await getStoredSecrets(ctx);
     const next: Secrets = {
@@ -196,6 +250,17 @@ export async function updateIntegrations(ctx: Ctx, body: unknown): Promise<Integ
         fromNumber: stored.twilio?.fromNumber ?? '',
         messagingServiceSid: stored.twilio?.messagingServiceSid ?? '',
       },
+      telnyx: {
+        apiKey: stored.telnyx?.apiKey ?? '',
+        applicationId: stored.telnyx?.applicationId ?? '',
+        fromNumber: stored.telnyx?.fromNumber ?? '',
+        publicKey: stored.telnyx?.publicKey ?? '',
+        messagingProfileId: stored.telnyx?.messagingProfileId ?? '',
+        accountSid: stored.telnyx?.accountSid ?? '',
+        ...((smsEnabled ?? stored.telnyx?.smsEnabled) === true ? { smsEnabled: true } : {}),
+      },
+      // Only one phone service is in use at a time.
+      ...((provider ?? stored.phone?.provider) === 'telnyx' ? { phone: { provider: 'telnyx' as const } } : {}),
       anthropic: { apiKey: stored.anthropic?.apiKey ?? '' },
       resend: { apiKey: stored.resend?.apiKey ?? '' },
     };
@@ -239,8 +304,29 @@ const SKIP_REASONS: Record<string, string> = {
   no_public_url: 'Calls need a public https address for this site. Set PUBLIC_BASE_URL in the deployment.',
 };
 
-function problem(result: SendResult, fallback: string): string {
-  if (result.skipped && SKIP_REASONS[result.skipped]) return SKIP_REASONS[result.skipped];
+/**
+ * The same reasons for an account on Telnyx: "Twilio" becomes "Telnyx", and the few that are about how each
+ * service is set up say where to look in Telnyx's portal instead.
+ */
+const TELNYX_SKIP_REASONS: Record<string, string> = {
+  calls_not_configured: 'Reminder calls through Telnyx need the API key, your Telnyx number, the TeXML Application ID and the public key. Add the ones that are missing first.',
+  recipient_opted_out: 'That number has opted out of texts. Text START to your Telnyx number from it, then try again.',
+  region_not_enabled: 'Your Telnyx Messaging Profile is not allowed to reach that country yet. Add it to the allowed destinations of the profile in the Telnyx portal.',
+  number_blocked: 'Telnyx refuses to call that number.',
+  unreachable_number: 'Telnyx could not reach that number.',
+  sms_switched_off: 'Texts through Telnyx are switched off until your number is approved for texting (10DLC). Switch them on in this card once it is.',
+  outside_us_canada: 'Telnyx calls and texts only go to numbers in the US and Canada. Try a US or Canadian number.',
+  no_voice_profile: 'Telnyx refused the call: the TeXML Application has no Outbound Voice Profile. Assign one in the Telnyx portal, under Voice, Outbound Voice Profiles, then try again.',
+};
+
+function skipReason(skipped: string, provider: PhoneProvider): string | undefined {
+  if (provider === 'telnyx') return TELNYX_SKIP_REASONS[skipped] ?? SKIP_REASONS[skipped]?.replace(/\bTwilio\b/g, 'Telnyx');
+  return SKIP_REASONS[skipped];
+}
+
+function problem(result: SendResult, fallback: string, provider: PhoneProvider = 'twilio'): string {
+  const reason = result.skipped ? skipReason(result.skipped, provider) : undefined;
+  if (reason) return reason;
   const detail = (result.error ?? '').replace(/\s+/g, ' ').trim().slice(0, 200);
   return detail ? `${fallback} ${detail}` : fallback;
 }
@@ -289,12 +375,13 @@ async function testEmail(ctx: Ctx, site: SiteSettings, owner: Host | null, to: u
 }
 
 async function testSms(ctx: Ctx, site: SiteSettings, to: unknown): Promise<IntegrationTestResponse> {
-  if (!(await twilioFeatures(ctx)).sms) return { ok: false, detail: SKIP_REASONS.sms_not_configured };
+  const provider = await phoneProvider(ctx);
+  if (!(await phoneFeatures(ctx)).sms) return { ok: false, detail: skipReason('sms_not_configured', provider)! };
   const number = typeof to === 'string' ? normalizePhone(to) : null;
   if (!number) return { ok: false, detail: 'Enter a mobile number in the international format, for example +14155550123.' };
   const result = await sendSms(ctx, { to: number, body: `Test from the booking page of ${site.profile?.name || 'your site'}: texts are working.` });
-  if (result.ok) return { ok: true, detail: `Test text sent to ${number}.` };
-  return { ok: false, detail: problem(result, 'The test text was not sent.') };
+  if (result.ok) return { ok: true, detail: provider === 'telnyx' ? `Test text sent to ${number} through Telnyx.` : `Test text sent to ${number}.` };
+  return { ok: false, detail: problem(result, 'The test text was not sent.', provider) };
 }
 
 /** A booking that exists only for the length of a test call. It is never stored. */
@@ -331,12 +418,14 @@ function sampleBooking(ctx: Ctx, site: SiteSettings, owner: Host | null, to: str
 }
 
 async function testCall(ctx: Ctx, site: SiteSettings, owner: Host | null, to: unknown): Promise<IntegrationTestResponse> {
-  if (!(await twilioFeatures(ctx)).calls) return { ok: false, detail: SKIP_REASONS.calls_not_configured };
+  const provider = await phoneProvider(ctx);
+  if (!(await phoneFeatures(ctx)).calls) return { ok: false, detail: skipReason('calls_not_configured', provider)! };
   const number = typeof to === 'string' ? normalizePhone(to) : null;
   if (!number) return { ok: false, detail: 'Enter a phone number in the international format, for example +14155550123.' };
   const result = await startReminderCall(ctx, { booking: sampleBooking(ctx, site, owner, number), purpose: 'test', to: number });
-  if (result.ok) return { ok: true, detail: `Calling ${number} now. ${site.assistant?.name || 'Your assistant'} will say it is a test call, and nothing will be changed.` };
-  return { ok: false, detail: problem(result, 'The test call could not be placed.') };
+  const through = provider === 'telnyx' ? ' through Telnyx' : '';
+  if (result.ok) return { ok: true, detail: `Calling ${number} now${through}. ${site.assistant?.name || 'Your assistant'} will say it is a test call, and nothing will be changed.` };
+  return { ok: false, detail: problem(result, 'The test call could not be placed.', provider) };
 }
 
 function blocksText(count: number): string {

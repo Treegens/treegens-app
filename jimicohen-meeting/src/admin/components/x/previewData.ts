@@ -6,6 +6,7 @@ import type { ThemeAssets } from '../../../../shared/theme';
 import { BUILTIN_BRANDS, eventColorFor, isBrandId } from '../../../../shared/brands';
 import type { AdminBootstrap, AdminHost, BrandId, EventType, LocationConfig, PublicEventType, PublicHost, PublicSite, Theme } from '../../../../shared/types';
 import { STATIC_BASE, assetUrl } from '../../../lib/api';
+import { phoneLine } from '../../../../shared/phone';
 
 const LOCATION_LABELS: Record<LocationConfig['type'], string> = {
   google_meet: 'Google Meet',
@@ -134,7 +135,8 @@ export function toPreviewSite(data: AdminBootstrap, owner: AdminHost, theme: The
     eventTypes: eventTypes.filter((e) => e.id !== 'preview'),
     booking: site.booking,
     assistantName: site.assistant.name,
-    features: { sms: integrations.twilio.configured, calls: integrations.twilio.configured },
+    // Twilio as before Telnyx (a saved Twilio shows both); Telnyx by what it can really do.
+    features: phoneLine(integrations).provider === 'telnyx' ? { sms: phoneLine(integrations).configured, calls: phoneLine(integrations).calls } : { sms: integrations.twilio.configured, calls: integrations.twilio.configured },
     ownerTimezone: owner.timezone,
   };
 }

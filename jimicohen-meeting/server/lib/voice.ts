@@ -1,7 +1,8 @@
 /**
  * The AI assistant that phones an invitee before a meeting.
  *
- * A call is a short loop driven by Twilio webhooks:
+ * A call is a short loop driven by the phone service's webhooks (Twilio, or Telnyx's TeXML, which follows
+ * Twilio's verbs and parameters; callLine.ts holds the few differences):
  *   start   the person picked up: greet them inside a <Gather> that listens for speech or a key
  *   turn    they said or pressed something: decide the next move, act on it, answer with TwiML
  *   amd     Twilio's answering machine detection finished in the background: leave a voicemail
@@ -16,7 +17,7 @@
  * Rules this module keeps:
  *   - a reminder call needs the invitee's consent, a confirmed future booking, and their local
  *     time inside the calling window
- *   - every webhook must carry a valid Twilio signature for our public URL
+ *   - every webhook must carry a valid signature: Twilio's for our public URL, or Telnyx's Ed25519 one
  *   - everything spoken is XML escaped, and caller speech reaches the model as quoted data
  *   - the first sentence of every call says it is an AI assistant and who is responsible for the call (the
  *     hosts' full names, or the brand's name), and every call ends with a number to call back on that is not
@@ -37,23 +38,21 @@ import { enqueueJob, runDueJobs } from './jobs';
 import { reserveOutbound } from './outbound';
 import { cacheGet, cacheSet, claim, getBooking, getCall, getSecrets, getSite, listHosts, releaseClaim, saveCall, updateBooking } from './repo';
 import { addDays, formatInZone, isValidZone, localDateOf } from './time';
+import { activeCallLine, callLineOf, gatherVerb, lineFailure, sayVerb, type CallLine, type LineKind, type Speech } from './callLine';
+import { getTelnyxAccount, isTelnyxAccountSid, readWebhookBody, telnyxDestinationProblem, verifyTelnyxRequest } from './telnyx';
 import {
   blockNumber,
   DeadlineError,
-  getTwilioAccount,
   isNumberBlocked,
   isRestrictedNumber,
   noConsentReason,
   normalizePhone,
   spokenPhoneNumber,
-  TwilioError,
-  twilioRequestAs,
   twimlResponse,
   verifyTwilioRequest,
   webhookRefusal,
   withDeadline,
   xmlEscape,
-  type TwilioAccount,
 } from './twilio';
 import { eventNamesEveryone } from './templates';
 
@@ -113,8 +112,6 @@ const MAX_SAY_CHARS = 480;
 const MAX_CALLER_CHARS = 300;
 const CALL_KEY_PREFIX = 'calls/'; // spec §3.1
 const CALL_ID = /^[A-Za-z0-9_-]{1,80}$/;
-// Real call ids are "CA" plus 32 hex digits. Anything made of plain letters and digits is safe to put in a path.
-const TWILIO_CALL_SID = /^CA[0-9A-Za-z]{4,64}$/;
 
 // ───────────────────────── stored call ─────────────────────────
 
@@ -174,6 +171,30 @@ export interface StoredCall extends CallRecord {
   /** Twilio's own final status ("busy", "no-answer", ...) and call length, for the timeline */
   twilioStatus?: string;
   durationSec?: number;
+  /** the service placing the call; absent: Twilio (every record from before Telnyx) */
+  line?: 'telnyx';
+  /** Telnyx's id for the call ("v3:...") and the account id its webhooks named */
+  telnyxSid?: string;
+  telnyxAccountSid?: string;
+}
+
+function lineOf(call: Pick<StoredCall, 'line'>): LineKind {
+  return call.line === 'telnyx' ? 'telnyx' : 'twilio';
+}
+
+/** How a call speaks: the owner's voice and language, in the form its service takes. */
+function speechOf(call: StoredCall): Speech {
+  return { voice: call.script.voice, language: call.script.language, ...(call.line === 'telnyx' ? { line: 'telnyx' as const } : {}) };
+}
+
+/** The provider's call id, kept on the record the first time a webhook or the placing request gives it. */
+function withSid(c: StoredCall, sid: string | undefined): StoredCall {
+  if (!sid) return c;
+  return c.line === 'telnyx' ? { ...c, telnyxSid: c.telnyxSid ?? sid } : { ...c, twilioSid: c.twilioSid ?? sid };
+}
+
+function knownSid(c: StoredCall): string | undefined {
+  return c.line === 'telnyx' ? c.telnyxSid : c.twilioSid;
 }
 
 function callKey(id: string): string {
@@ -567,14 +588,8 @@ function problemLine(s: CallScript | null | undefined): string {
 
 // ───────────────────────── TwiML ─────────────────────────
 
-function sayVerb(text: string, s: Pick<CallScript, 'voice' | 'language'>): string {
-  // Provider voices ("Polly.…", "Google.…") carry their own language. Twilio's basic voices need one.
-  const language = s.voice.includes('.') ? '' : ` language="${xmlEscape(s.language)}"`;
-  return `<Say voice="${xmlEscape(s.voice)}"${language}>${xmlEscape(text)}</Say>`;
-}
-
-function webhookUrl(ctx: Ctx, step: 'start' | 'turn' | 'status' | 'amd', callId: string): string {
-  return `${apiBaseUrl(ctx)}/twilio/voice/${step}?c=${encodeURIComponent(callId)}`;
+function webhookUrl(ctx: Ctx, step: 'start' | 'turn' | 'status' | 'amd', callId: string, line: LineKind = 'twilio'): string {
+  return `${apiBaseUrl(ctx)}/${line}/voice/${step}?c=${encodeURIComponent(callId)}`;
 }
 
 /**
@@ -583,17 +598,16 @@ function webhookUrl(ctx: Ctx, step: 'start' | 'turn' | 'status' | 'amd', callId:
  * lifting the phone, and anything said in that moment would otherwise cut the greeting short.
  */
 function listenTwiml(ctx: Ctx, call: StoredCall, say: string, leadPauseSec = 0): Response {
-  const action = xmlEscape(webhookUrl(ctx, 'turn', call.id));
+  const url = webhookUrl(ctx, 'turn', call.id, lineOf(call));
+  const sp = speechOf(call);
   const lead = leadPauseSec > 0 ? `<Pause length="${Math.round(leadPauseSec)}"/>` : '';
-  const gather =
-    `<Gather input="speech dtmf" action="${action}" method="POST" speechTimeout="auto" timeout="6" numDigits="1"` +
-    ` actionOnEmptyResult="true" language="${xmlEscape(call.script.language)}" hints="yes, no, reschedule, cancel, confirm">` +
-    `${sayVerb(say, call.script)}</Gather>`;
-  // Reached only if Twilio ever skips the action after a silent Gather: keep the conversation going instead of dropping the line.
-  return twimlResponse(`${lead}${gather}<Redirect method="POST">${action}</Redirect>`);
+  const gather = gatherVerb(url, sayVerb(say, sp), sp);
+  // Reached when the service skips the action after a silent Gather (TeXML has no actionOnEmptyResult): keep the
+  // conversation going instead of dropping the line.
+  return twimlResponse(`${lead}${gather}<Redirect method="POST">${xmlEscape(url)}</Redirect>`);
 }
 
-function hangupTwiml(say: string, s: Pick<CallScript, 'voice' | 'language'>): Response {
+function hangupTwiml(say: string, s: Speech): Response {
   return twimlResponse(`${say ? sayVerb(say, s) : ''}<Hangup/>`);
 }
 
@@ -612,11 +626,11 @@ function voicemailClaim(callId: string): string {
 const HOLD_FOR_VOICEMAIL = '<Pause length="10"/><Hangup/>';
 
 /** A voicemail greeting may still be playing: wait `pauseSec`, speak, hang up. */
-function voicemailVerbs(say: string, s: Pick<CallScript, 'voice' | 'language'>, pauseSec: number): string {
+function voicemailVerbs(say: string, s: Speech, pauseSec: number): string {
   return `<Pause length="${pauseSec}"/>${sayVerb(say, s)}<Hangup/>`;
 }
 
-const DEFAULT_SPEECH = { voice: DEFAULT_ASSISTANT.voice, language: DEFAULT_ASSISTANT.language };
+const DEFAULT_SPEECH: Speech = { voice: DEFAULT_ASSISTANT.voice, language: DEFAULT_ASSISTANT.language };
 
 // ───────────────────────── understanding the caller (scripted) ─────────────────────────
 
@@ -1178,26 +1192,16 @@ async function addTimeline(ctx: Ctx, bookingId: string, type: string, detail: st
 
 // ───────────────────────── placing a call ─────────────────────────
 
-// Twilio error codes that describe the number or the account's calling permissions. Retrying cannot fix them.
-const PERMANENT_CALL_ERRORS: Record<number, string> = {
-  21211: 'invalid_phone',
-  21214: 'unreachable_number',
-  21215: 'region_not_enabled',
-  21216: 'number_blocked',
-  21217: 'invalid_phone',
-  21219: 'number_not_verified',
-};
-
 function skip(reason: string): SendResult {
   return { ok: false, provider: 'none', skipped: reason };
 }
 
-async function placeCall(ctx: Ctx, account: TwilioAccount, p: { booking: Booking; purpose: 'reminder' | 'test'; to?: string }): Promise<SendResult> {
+async function placeCall(ctx: Ctx, account: CallLine, p: { booking: Booking; purpose: 'reminder' | 'test'; to?: string }): Promise<SendResult> {
   const { purpose } = p;
   // Consent and status are judged on the stored booking, not on a copy that may be a few seconds old.
   const booking = purpose === 'reminder' ? ((await getBooking(ctx, p.booking.id)) ?? p.booking) : p.booking;
   const now = ctx.now().getTime();
-  // Twilio has to reach our webhooks. Outside local development that needs a public https address.
+  // The service has to reach our webhooks. Outside local development that needs a public https address.
   if (account.provider !== 'mock' && !/^https:\/\//i.test(ctx.env.publicBaseUrl)) return skip('no_public_url');
 
   let to: string | null;
@@ -1213,6 +1217,8 @@ async function placeCall(ctx: Ctx, account: TwilioAccount, p: { booking: Booking
   }
   if (!to) return skip('invalid_phone');
   if (isRestrictedNumber(to)) return skip('unsupported_number');
+  // Telnyx rings the US and Canada only.
+  if (account.kind === 'telnyx' && telnyxDestinationProblem(to)) return skip('outside_us_canada');
 
   const [site, hosts] = await Promise.all([getSite(ctx), listHosts(ctx)]);
   // Every call has to give a number to call back on that is not the one calling (47 CFR 64.1200(b)(2)).
@@ -1248,6 +1254,7 @@ async function placeCall(ctx: Ctx, account: TwilioAccount, p: { booking: Booking
       emptyCount: 0,
       linkSent: false,
       ended: false,
+      ...(account.kind === 'telnyx' ? { line: 'telnyx' as const } : {}),
     };
     await saveCall(ctx, call);
   } catch (err) {
@@ -1255,45 +1262,37 @@ async function placeCall(ctx: Ctx, account: TwilioAccount, p: { booking: Booking
     throw err;
   }
 
-  let created: any;
+  let sid: string | undefined;
   try {
-    created = await twilioRequestAs(ctx, account, 'POST', '/Calls.json', {
-      To: to,
-      From: account.fromNumber,
-      Url: webhookUrl(ctx, 'start', call.id),
-      Method: 'POST',
-      StatusCallback: webhookUrl(ctx, 'status', call.id),
-      StatusCallbackMethod: 'POST',
-      StatusCallbackEvent: 'completed',
-      Timeout: String(RING_TIMEOUT_SEC),
-      TimeLimit: String(CALL_TIME_LIMIT_SEC),
-      MachineDetection: 'DetectMessageEnd',
-      AsyncAmd: 'true',
-      AsyncAmdStatusCallback: webhookUrl(ctx, 'amd', call.id),
-      AsyncAmdStatusCallbackMethod: 'POST',
+    sid = await account.place(ctx, {
+      to,
+      url: webhookUrl(ctx, 'start', call.id, account.kind),
+      statusUrl: webhookUrl(ctx, 'status', call.id, account.kind),
+      amdUrl: webhookUrl(ctx, 'amd', call.id, account.kind),
+      ringSec: RING_TIMEOUT_SEC,
+      limitSec: CALL_TIME_LIMIT_SEC,
     });
   } catch (err) {
-    if (err instanceof TwilioError && err.timedOut) {
-      // Nobody knows whether Twilio took the request. If it did, the phone is about to ring and the
+    const failure = lineFailure(err);
+    if (failure?.timedOut) {
+      // Nobody knows whether the service took the request. If it did, the phone is about to ring and the
       // webhooks need this record as it is. A retry must not ring a second time, so it is held off.
       if (purpose === 'reminder') await cacheSet(ctx, `call-recent-${booking.id}`, { callId: call.id }, RECENT_CALL_TTL_SEC).catch(() => undefined);
-      return { ok: false, provider: account.provider, error: err.message };
+      return { ok: false, provider: account.provider, error: failure.message };
     }
-    // Twilio refused it or never got it: nothing rings, so it does not count against today's limits.
+    // The service refused it or never got it: nothing rings, so it does not count against today's limits.
     await pass?.release();
     await mutateCall(ctx, call.id, (c) => ({ ...c, status: 'failed', ended: true })).catch(() => null);
-    if (err instanceof TwilioError) {
-      const permanent = err.code !== null ? PERMANENT_CALL_ERRORS[err.code] : undefined;
-      if (permanent) return { ok: false, provider: account.provider, skipped: permanent, error: err.message };
-      return { ok: false, provider: account.provider, error: err.message };
+    if (failure) {
+      if (failure.permanent) return { ok: false, provider: account.provider, skipped: failure.permanent, error: failure.message };
+      return { ok: false, provider: account.provider, error: failure.message };
     }
     throw err;
   }
 
-  const sid = typeof created?.sid === 'string' && TWILIO_CALL_SID.test(created.sid) ? created.sid : undefined;
   try {
     if (purpose === 'reminder') await cacheSet(ctx, `call-recent-${booking.id}`, { callId: call.id }, RECENT_CALL_TTL_SEC);
-    if (sid) await mutateCall(ctx, call.id, (c) => ({ ...c, twilioSid: c.twilioSid ?? sid }));
+    if (sid) await mutateCall(ctx, call.id, (c) => withSid(c, sid));
   } catch (err) {
     // The phone is already ringing. Bookkeeping trouble must not turn that into a failure (which would be retried).
     ctx.log('warn', 'voice: the call was placed but could not be noted', { callId: call.id, error: shortError(err) });
@@ -1309,10 +1308,10 @@ async function placeCall(ctx: Ctx, account: TwilioAccount, p: { booking: Booking
 export async function startReminderCall(ctx: Ctx, p: { booking: Booking; purpose: 'reminder' | 'test'; to?: string }): Promise<SendResult> {
   let provider = 'none';
   try {
-    const account = await getTwilioAccount(ctx);
-    if (!account || !account.fromNumber) return skip('calls_not_configured');
-    provider = account.provider;
-    return await placeCall(ctx, account, p);
+    const line = await activeCallLine(ctx);
+    if (!line) return skip('calls_not_configured');
+    provider = line.provider;
+    return await placeCall(ctx, line, p);
   } catch (err) {
     return { ok: false, provider, error: shortError(err) };
   }
@@ -1341,9 +1340,13 @@ function isOver(call: StoredCall): boolean {
   return call.ended || call.status === 'completed' || call.status === 'no_answer' || call.status === 'failed';
 }
 
-function sidFrom(form: URLSearchParams): string | undefined {
+const TWILIO_SID = /^CA[0-9A-Za-z]{4,64}$/;
+const TELNYX_SID = /^v\d+:[A-Za-z0-9_-]{4,200}$/;
+
+/** The call id the webhook names, when it is one of the call's own service. */
+function sidFrom(form: URLSearchParams, call: Pick<StoredCall, 'line'>): string | undefined {
   const sid = form.get('CallSid') ?? '';
-  return TWILIO_CALL_SID.test(sid) ? sid : undefined;
+  return (call.line === 'telnyx' ? TELNYX_SID : TWILIO_SID).test(sid) ? sid : undefined;
 }
 
 function turn(role: 'assistant' | 'caller', text: string, at: string): CallRecord['turns'][number] {
@@ -1358,32 +1361,35 @@ async function liveBooking(ctx: Ctx, call: StoredCall): Promise<Booking | null> 
 }
 
 async function stepStart(ctx: Ctx, call: StoredCall, form: URLSearchParams): Promise<Response> {
-  if (isOver(call)) return hangupTwiml('', call.script);
+  if (isOver(call)) return hangupTwiml('', speechOf(call));
   const now = ctx.now();
   const p = callPhrases(call.script, now.getTime(), call.purpose);
-  const sid = sidFrom(form);
+  const sid = sidFrom(form, call);
+  const accountSid = call.line === 'telnyx' && isTelnyxAccountSid(form.get('AccountSid')) ? form.get('AccountSid')! : undefined;
+  const noted = (c: StoredCall): StoredCall => {
+    const next = withSid(c, sid);
+    return accountSid && !next.telnyxAccountSid ? { ...next, telnyxAccountSid: accountSid } : next;
+  };
 
   let alreadyConfirmed = false;
   if (call.purpose === 'reminder') {
     const booking = await liveBooking(ctx, call);
     if (!booking) {
       await mutateCall(ctx, call.id, (c) => ({
-        ...c,
+        ...noted(c),
         status: c.status === 'queued' ? 'in_progress' : c.status,
-        twilioSid: c.twilioSid ?? sid,
         ended: true,
         turns: [...c.turns, turn('assistant', p.changed, now.toISOString())],
       }));
-      return hangupTwiml(p.changed, call.script);
+      return hangupTwiml(p.changed, speechOf(call));
     }
     alreadyConfirmed = !!booking.attendance?.confirmedAt;
   }
 
   const greeting = alreadyConfirmed ? p.greetingConfirmed : p.greeting;
   await mutateCall(ctx, call.id, (c) => ({
-    ...c,
+    ...noted(c),
     status: c.status === 'queued' ? 'in_progress' : c.status,
-    twilioSid: c.twilioSid ?? sid,
     // Twilio may ask for the start document twice. The greeting belongs in the transcript once.
     turns: c.turns.length === 0 ? [turn('assistant', greeting, now.toISOString())] : c.turns,
   }));
@@ -1499,10 +1505,10 @@ function cleanCallerSpeech(value: string | null): string {
 }
 
 async function stepTurn(ctx: Ctx, call: StoredCall, form: URLSearchParams, arrivedMs: number): Promise<Response> {
-  const s = call.script;
+  const s = speechOf(call);
   const now = ctx.now();
   const at = now.toISOString();
-  const p = callPhrases(s, now.getTime(), call.purpose);
+  const p = callPhrases(call.script, now.getTime(), call.purpose);
 
   // A machine was detected while this request was on its way. The message is said once: here, unless the
   // detection is already switching the call to it.
@@ -1620,13 +1626,16 @@ async function sendVoicemailLink(ctx: Ctx, call: StoredCall): Promise<void> {
 
 async function stepAmd(ctx: Ctx, call: StoredCall, form: URLSearchParams): Promise<Response> {
   const answeredBy = (form.get('AnsweredBy') ?? '').toLowerCase().replace(/[^a-z_]/g, '').slice(0, 40);
-  const sid = sidFrom(form) ?? (call.twilioSid && TWILIO_CALL_SID.test(call.twilioSid) ? call.twilioSid : undefined);
-  if (answeredBy) await mutateCall(ctx, call.id, (c) => ({ ...c, answeredBy, twilioSid: c.twilioSid ?? sid }));
-  const account = await getTwilioAccount(ctx);
-  if (!sid || !account) return ack();
+  const line = await callLineOf(ctx, lineOf(call));
+  const sid = sidFrom(form, call) ?? line?.sid(knownSid(call));
+  if (answeredBy) await mutateCall(ctx, call.id, (c) => ({ ...withSid(c, sid), answeredBy }));
+  if (!sid || !line) return ack();
+  // Telnyx: the account id this (signed) webhook named, else the one the start webhook named.
+  const formAccount = form.get('AccountSid');
+  const accountSid = call.line === 'telnyx' ? (isTelnyxAccountSid(formAccount) ? formAccount : call.telnyxAccountSid) : undefined;
 
   if (answeredBy === 'fax') {
-    if (!isOver(call)) await twilioRequestAs(ctx, account, 'POST', `/Calls/${sid}.json`, { Status: 'completed' }).catch(() => null);
+    if (!isOver(call)) await line.hangup(ctx, sid, accountSid).catch(() => null);
     return ack();
   }
   if (!answeredBy.startsWith('machine_end')) return ack();
@@ -1638,11 +1647,10 @@ async function stepAmd(ctx: Ctx, call: StoredCall, form: URLSearchParams): Promi
     isOver(c) || humanEngaged(c)
       ? c
       : {
-          ...c,
+          ...withSid(c, sid),
           status: 'voicemail',
           outcome: 'voicemail',
           pendingCancel: false,
-          twilioSid: c.twilioSid ?? sid,
           turns: c.status === 'voicemail' ? c.turns : [...c.turns, turn('assistant', p.voicemail, now.toISOString())],
         },
   );
@@ -1652,9 +1660,7 @@ async function stepAmd(ctx: Ctx, call: StoredCall, form: URLSearchParams): Promi
 
   try {
     // Replaces whatever the call is doing with the message, now that the greeting and its beep are over.
-    await twilioRequestAs(ctx, account, 'POST', `/Calls/${sid}.json`, {
-      Twiml: `<Response>${voicemailVerbs(p.voicemail, call.script, 1)}</Response>`,
-    });
+    await line.replace(ctx, sid, voicemailVerbs(p.voicemail, speechOf(call), 1), accountSid);
   } catch (err) {
     ctx.log('warn', 'voice: could not switch the call to the voicemail message', { callId: call.id, error: shortError(err) });
     // Nothing was said: a turn still on its way may leave the message instead.
@@ -1723,17 +1729,16 @@ async function stepStatus(ctx: Ctx, call: StoredCall, form: URLSearchParams): Pr
   const final = FINAL_STATUS[twilioStatus];
   if (!final) return ack();
   const duration = Number(form.get('CallDuration'));
-  const sid = sidFrom(form);
+  const sid = sidFrom(form, call);
 
   const finished = await mutateCall(ctx, call.id, (c) => {
     const status = c.status === 'voicemail' ? 'voicemail' : final;
     const outcome = c.outcome ?? (status === 'voicemail' ? 'voicemail' : status === 'completed' ? 'no_decision' : undefined);
     return {
-      ...c,
+      ...withSid(c, sid),
       status,
       ...(outcome ? { outcome } : {}),
       ended: true,
-      twilioSid: c.twilioSid ?? sid,
       twilioStatus,
       ...(Number.isFinite(duration) && duration >= 0 ? { durationSec: Math.round(duration) } : {}),
     };
@@ -1791,20 +1796,18 @@ async function stepStatus(ctx: Ctx, call: StoredCall, form: URLSearchParams): Pr
 // ───────────────────────── entry point ─────────────────────────
 
 /**
- * Twilio's webhooks for a call (spec §4.4). Every request must carry a valid signature for our
- * public URL, otherwise the answer is 403. `start` and `turn` always answer with TwiML, so the
- * person on the phone hears something sensible even when things go wrong on our side.
+ * The webhooks of a call (spec §4.4), from Twilio (/twilio/voice/<step>) or Telnyx (/telnyx/voice/<step>).
+ * Every request must carry a valid signature: Twilio's over our public URL, or Telnyx's Ed25519 one over the
+ * body, otherwise the answer is 403. A call only ever listens to the service that placed it. `start` and `turn`
+ * always answer with TwiML (or TeXML, the same markup), so the person on the phone hears something sensible
+ * even when things go wrong on our side.
  */
-export async function handleVoiceWebhook(ctx: Ctx, req: Request, step: 'start' | 'turn' | 'status' | 'amd'): Promise<Response> {
-  // Twilio's 15 second limit runs from here, so a turn's time budget does too.
+export async function handleVoiceWebhook(ctx: Ctx, req: Request, step: 'start' | 'turn' | 'status' | 'amd', line: LineKind = 'twilio'): Promise<Response> {
+  // The service's time limit for an answer (Twilio's 15 seconds) runs from here, so a turn's time budget does too.
   const arrivedMs = ctx.now().getTime();
-  let form: URLSearchParams;
-  try {
-    form = await readForm(req);
-  } catch (err) {
-    return webhookRefusal(err instanceof HttpError && err.status === 413 ? 413 : 400);
-  }
-  if (!(await verifyTwilioRequest(ctx, req, form))) return webhookRefusal(403);
+  const read = await readSignedForm(ctx, req, line);
+  if (read instanceof Response) return read;
+  const form = read;
 
   const speaks = step === 'start' || step === 'turn';
   let callId = '';
@@ -1817,7 +1820,14 @@ export async function handleVoiceWebhook(ctx: Ctx, req: Request, step: 'start' |
   let call: StoredCall | null = null;
   try {
     call = await loadCall(ctx, callId);
-    if (!call) return speaks ? hangupTwiml('', DEFAULT_SPEECH) : ack();
+    // A call placed by the other service, or a Telnyx webhook for another Telnyx account or number: one signing
+    // key can serve several accounts, and Telnyx's signature does not cover the address, so the call's own
+    // record has to agree with what the webhook says.
+    if (call && (lineOf(call) !== line || (line === 'telnyx' && !telnyxWebhookMatches(call, form)))) {
+      ctx.log('warn', 'voice: a webhook for another call line was ignored', { callId, line });
+      call = null;
+    }
+    if (!call) return speaks ? hangupTwiml('', { ...DEFAULT_SPEECH, ...(line === 'telnyx' ? { line } : {}) }) : ack();
     switch (step) {
       case 'start':
         return await stepStart(ctx, call, form);
@@ -1834,6 +1844,78 @@ export async function handleVoiceWebhook(ctx: Ctx, req: Request, step: 'start' |
     ctx.log('error', `voice: the ${step} webhook failed`, { callId, error: shortError(err) });
     if (!speaks) return new Response(null, { status: 500, headers: { 'Cache-Control': 'no-store' } });
     if (call) await mutateCall(ctx, call.id, (c) => ({ ...c, ended: true })).catch(() => null);
-    return hangupTwiml(problemLine(call?.script), call?.script ?? DEFAULT_SPEECH);
+    return hangupTwiml(problemLine(call?.script), call ? speechOf(call) : DEFAULT_SPEECH);
+  }
+}
+
+/** The form of a webhook whose signature holds for its service, or the refusal to answer with. */
+async function readSignedForm(ctx: Ctx, req: Request, line: LineKind): Promise<URLSearchParams | Response> {
+  if (line === 'twilio') {
+    let form: URLSearchParams;
+    try {
+      form = await readForm(req);
+    } catch (err) {
+      return webhookRefusal(err instanceof HttpError && err.status === 413 ? 413 : 400);
+    }
+    return (await verifyTwilioRequest(ctx, req, form)) ? form : webhookRefusal(403);
+  }
+  // Telnyx signs the exact bytes it sent, so the body is read raw and parsed only once it is proven.
+  const type = (req.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
+  if (type !== 'application/x-www-form-urlencoded') return webhookRefusal(400);
+  let body: string;
+  try {
+    body = await readWebhookBody(req);
+  } catch (err) {
+    return webhookRefusal(err instanceof HttpError && err.status === 413 ? 413 : 400);
+  }
+  if (!(await verifyTelnyxRequest(ctx, req, body))) return webhookRefusal(403);
+  return new URLSearchParams(body);
+}
+
+/**
+ * A Telnyx webhook belongs to this call when what it names agrees with the record: the call's id once known,
+ * the number called, and the Telnyx account the call's first webhook named. Fields a webhook leaves out
+ * (Telnyx sends To and AccountSid on most, not all) are not held against it.
+ */
+function telnyxWebhookMatches(call: StoredCall, form: URLSearchParams): boolean {
+  const sid = form.get('CallSid');
+  if (sid && call.telnyxSid && sid !== call.telnyxSid) return false;
+  const accountSid = form.get('AccountSid');
+  if (accountSid && call.telnyxAccountSid && accountSid !== call.telnyxAccountSid) return false;
+  const to = form.get('To');
+  if (to && normalizePhone(to) !== call.to) return false;
+  return true;
+}
+
+// ───────────────────────── calls to our number ─────────────────────────
+
+/**
+ * Someone rang the Telnyx number (the TeXML Application's voice URL, /telnyx/voice/inbound). Nobody answers
+ * this line: a short, polite message says so and gives the number to call instead, then the call ends.
+ */
+export async function handleInboundCall(ctx: Ctx, req: Request): Promise<Response> {
+  const read = await readSignedForm(ctx, req, 'telnyx');
+  if (read instanceof Response) return read;
+  const speech: Speech = { ...DEFAULT_SPEECH, line: 'telnyx' };
+  try {
+    const [site, hosts, account] = await Promise.all([getSite(ctx), listHosts(ctx), getTelnyxAccount(ctx)]);
+    // Only a call to this account's own number: one Telnyx account can serve several of ours.
+    const to = normalizePhone(read.get('To') ?? '');
+    if (!account || !to || to !== normalizePhone(account.fromNumber)) return hangupTwiml('', speech);
+    const assistant: AssistantSettings = { ...DEFAULT_ASSISTANT, ...(site.assistant ?? {}) };
+    const voice: Speech = { voice: voiceSetting(assistant.voice), language: languageSetting(assistant.language), line: 'telnyx' };
+    const owner = hosts.find((h) => h.id === site.ownerHostId);
+    const who = firstNameOf(cleanName(owner?.name || site.profile?.name || '', 60)) || 'your host';
+    const callback = usableCallbackNumber(site, account.fromNumber);
+    const caller = normalizePhone(read.get('From') ?? '') ?? '';
+    const spokenCallback = callback ? spokenPhoneNumber(callback, caller) : '';
+    const reach = spokenCallback
+      ? `To reach ${who}, please call ${spokenCallback}. Again, that is ${spokenCallback}.`
+      : `To reach ${who}, please use the link in your booking confirmation email.`;
+    const say = `Hello. This number only places automated meeting reminders, and nobody can take your call here. ${reach} Thank you, and goodbye.`;
+    return twimlResponse(`<Pause length="1"/>${sayVerb(say, voice)}<Hangup/>`);
+  } catch (err) {
+    ctx.log('error', 'voice: an incoming call could not be answered', { error: shortError(err) });
+    return hangupTwiml('Hello. This number only places automated meeting reminders. Goodbye.', speech);
   }
 }

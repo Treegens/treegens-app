@@ -1,5 +1,5 @@
 /**
- * Integrations: Google Calendar, email sending, Twilio (texts and reminder calls) and the
+ * Integrations: Google Calendar, email sending, a phone line (Twilio or Telnyx, for texts and reminder calls) and the
  * Anthropic key for the voice assistant. Written for someone who is not a developer: every
  * card has a status, numbered steps in plain words, copy buttons for anything that must be
  * pasted elsewhere, and a test whose answer shows up right next to the button.
@@ -17,7 +17,7 @@ import { IS_ACCOUNT } from '../../lib/mount';
 import { PLATFORM_NAME } from '../../../shared/accounts';
 import { accountsNeedingReconnect, allAccounts, extraAccounts } from '../../lib/googleAccounts';
 import { OtherGoogleAccounts, accountsSummary, removalLines, type AccountsApi } from '../components/GoogleAccounts';
-import { Button, Checkbox, ConfirmDialog, Field, Input, RadioGroup, Select, Skeleton, useToast } from '../../ui';
+import { Button, Checkbox, ConfirmDialog, Field, Input, RadioGroup, SegmentedControl, Select, Skeleton, useToast } from '../../ui';
 import { Notice, Page, PageHeader } from '../components/Page';
 import { IntegrationCard, IxBlock, useIntegrationTest } from '../components/x/IntegrationCard';
 import type { IntegrationStatus } from '../components/x/IntegrationCard';
@@ -27,6 +27,8 @@ import { announceGoogleReturn, findScreenAccount } from '../googleReturn';
 import { formatDateLong } from '../../lib/tz';
 import { endedOnItsDay, testingEndedAdvice } from '../../../shared/calendar';
 import { callbackProblem } from '../../../shared/defaults';
+import { phoneLine } from '../../../shared/phone';
+import type { PhoneProvider } from '../../../shared/types';
 import { useAdmin } from '../state';
 import '../../styles/adminx.css';
 
@@ -832,12 +834,95 @@ function EmailCard({ open, onToggle }: CardProps) {
 
 // ═════════════════════════════ Twilio ═════════════════════════════
 
-function TwilioCard({ open, onToggle }: CardProps) {
+/** The Twilio card's status badge, exactly as it was before Telnyx. */
+function twilioStatus(t: IntegrationsStatus['twilio'], site: SiteSettings): IntegrationStatus {
+  const calls = canCall(t);
+  const callback = calls ? callbackProblem(site.assistant, t.fromNumber) : null;
+  return t.configured
+    ? calls
+      ? callback
+        ? { tone: 'warning', label: 'Calls need a callback number' }
+        : { tone: 'success', label: 'Connected' }
+      : { tone: 'warning', label: 'Texts only' }
+    : t.accountSidMasked
+      ? { tone: 'warning', label: 'Needs a phone number' }
+      : { tone: 'neutral', label: 'Not set up' };
+}
+
+function telnyxStatus(t: NonNullable<IntegrationsStatus['telnyx']>, site: SiteSettings): IntegrationStatus {
+  const callback = t.calls ? callbackProblem(site.assistant, t.fromNumber) : null;
+  if (!t.apiKeyMasked) return { tone: 'neutral', label: 'Not set up' };
+  if (!t.configured) return { tone: 'warning', label: 'Needs a phone number' };
+  if (!t.calls) return { tone: 'warning', label: 'Texts only' };
+  return callback ? { tone: 'warning', label: 'Calls need a callback number' } : { tone: 'success', label: 'Connected' };
+}
+
+/** The API address the services post to: this account's own. */
+function apiBase(i: IntegrationsStatus): string {
+  return (i.apiBaseUrl ?? `${i.baseUrl.replace(/\/+$/, '')}/api`).replace(/\/+$/, '');
+}
+
+/**
+ * Texts and reminder calls: one card, two services. The switch at the top says which one is in use (only one
+ * is at a time) and shows its steps. Switching keeps the other service's saved details, unused.
+ */
+function PhoneCard({ open, onToggle }: CardProps) {
+  const { data } = useAdmin();
+  const apply = useApply();
+  const toast = useToast();
+  const line = phoneLine(data.integrations);
+  const [switching, setSwitching] = useState(false);
+  const assistant = data.site.assistant.name;
+  const status = line.provider === 'telnyx' ? telnyxStatus(data.integrations.telnyx ?? { configured: false, calls: false }, data.site) : twilioStatus(data.integrations.twilio, data.site);
+
+  const choose = async (provider: PhoneProvider) => {
+    if (provider === line.provider || switching) return;
+    setSwitching(true);
+    try {
+      apply.integrations(await saveIntegrations({ phone: { provider } }));
+      toast.success(provider === 'telnyx' ? 'Telnyx is now in use' : 'Twilio is now in use', 'Texts and reminder calls go through it from now on.');
+    } catch (e) {
+      toast.error('The phone service was not changed', errorMessage(e));
+    } finally {
+      setSwitching(false);
+    }
+  };
+
+  return (
+    <IntegrationCard
+      id="twilio"
+      icon={<MessageSquareText size={20} />}
+      title="Texts and reminder calls"
+      description={`${line.name} sends reminder texts and places the calls ${assistant} makes.`}
+      status={status}
+      open={open}
+      onToggle={onToggle}
+    >
+      <div className="ix-provider">
+        <p className="ix-text" id="phone-provider-label">
+          Phone service in use. Only one is used at a time; the other keeps its saved details.
+        </p>
+        <SegmentedControl<PhoneProvider>
+          aria-label="Phone service"
+          value={line.provider}
+          disabled={switching}
+          onChange={(value) => void choose(value)}
+          options={[
+            { value: 'twilio', label: 'Twilio' },
+            { value: 'telnyx', label: 'Telnyx' },
+          ]}
+        />
+      </div>
+      {line.provider === 'telnyx' ? <TelnyxSetup /> : <TwilioSetup />}
+    </IntegrationCard>
+  );
+}
+
+function TwilioSetup() {
   const { data } = useAdmin();
   const apply = useApply();
   const toast = useToast();
   const t = data.integrations.twilio;
-  const assistant = data.site.assistant.name;
 
   const [sid, setSid] = useState('');
   const [token, setToken] = useState('');
@@ -864,15 +949,6 @@ function TwilioCard({ open, onToggle }: CardProps) {
   const calls = canCall(t);
   // Every call has to end with a number to call back on that is not the Twilio number (Settings, AI assistant).
   const callback = calls ? callbackProblem(data.site.assistant, t.fromNumber) : null;
-  const status: IntegrationStatus = t.configured
-    ? calls
-      ? callback
-        ? { tone: 'warning', label: 'Calls need a callback number' }
-        : { tone: 'success', label: 'Connected' }
-      : { tone: 'warning', label: 'Texts only' }
-    : hasKeys
-      ? { tone: 'warning', label: 'Needs a phone number' }
-      : { tone: 'neutral', label: 'Not set up' };
 
   const fromClean = cleanPhone(from);
   const fromInvalid = fromClean !== '' && !E164.test(fromClean);
@@ -918,18 +994,10 @@ function TwilioCard({ open, onToggle }: CardProps) {
 
   const toClean = cleanPhone(to);
   const toValid = E164.test(toClean);
-  const smsWebhook = `${(data.integrations.apiBaseUrl ?? `${data.integrations.baseUrl.replace(/\/+$/, '')}/api`).replace(/\/+$/, '')}/twilio/sms`;
+  const smsWebhook = `${apiBase(data.integrations)}/twilio/sms`;
 
   return (
-    <IntegrationCard
-      id="twilio"
-      icon={<MessageSquareText size={20} />}
-      title="Texts and reminder calls"
-      description={`Twilio sends reminder texts and places the calls ${assistant} makes.`}
-      status={status}
-      open={open}
-      onToggle={onToggle}
-    >
+    <>
       {!t.configured ? <p className="ix-lead">Until this is connected, reminders go out by email only. Twilio charges a small amount per text and per minute of calling.</p> : null}
       {callback ? (
         <Notice tone="warning" title="Add a callback number to place calls">
@@ -1032,7 +1100,233 @@ function TwilioCard({ open, onToggle }: CardProps) {
         description="Reminder texts and calls stop. Email reminders keep going."
         confirmLabel="Remove Twilio"
       />
-    </IntegrationCard>
+    </>
+  );
+}
+
+// ═════════════════════════════ Telnyx ═════════════════════════════
+
+const TELNYX_APP_ID = /^\d{6,30}$/;
+const UUID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+/** base64 of the 32 bytes of an Ed25519 key, as Telnyx's portal shows it */
+const PUBLIC_KEY = /^[A-Za-z0-9+/]{43}=$/;
+
+function TelnyxSetup() {
+  const { data } = useAdmin();
+  const apply = useApply();
+  const toast = useToast();
+  const t = data.integrations.telnyx ?? { configured: false, calls: false };
+  const env = data.integrations.environment?.telnyx;
+  const base = apiBase(data.integrations);
+  const voiceUrl = `${base}/telnyx/voice/inbound`;
+  const statusUrl = `${base}/telnyx/voice/status`;
+  const smsUrl = `${base}/telnyx/sms`;
+
+  const [apiKey, setApiKey] = useState('');
+  const [from, setFrom] = useState(t.fromNumber ?? '');
+  const [appId, setAppId] = useState(t.applicationId ?? '');
+  const [publicKey, setPublicKey] = useState(t.publicKey ?? '');
+  const [profile, setProfile] = useState(t.messagingProfileId ?? '');
+  const [accountSid, setAccountSid] = useState(t.accountSid ?? '');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [fields, setFields] = useState<Record<string, string>>({});
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  const [to, setTo] = useState('');
+  const [test, runTest] = useIntegrationTest();
+  const edit = (set: (value: string) => void, key: string) => (value: string) => {
+    set(value);
+    setFields((f) => without(f, key));
+  };
+
+  useEffect(() => {
+    setFrom(t.fromNumber ?? '');
+    setAppId(t.applicationId ?? '');
+    setPublicKey(t.publicKey ?? '');
+    setProfile(t.messagingProfileId ?? '');
+    setAccountSid(t.accountSid ?? '');
+  }, [t.fromNumber, t.applicationId, t.publicKey, t.messagingProfileId, t.accountSid]);
+
+  const hasKey = !!t.apiKeyMasked;
+  const callback = t.calls ? callbackProblem(data.site.assistant, t.fromNumber) : null;
+  const fromClean = cleanPhone(from);
+  const fromInvalid = fromClean !== '' && !E164.test(fromClean);
+  const appInvalid = appId.trim() !== '' && !TELNYX_APP_ID.test(appId.trim());
+  const keyInvalid = publicKey.trim() !== '' && !PUBLIC_KEY.test(publicKey.trim());
+  const profileInvalid = profile.trim() !== '' && !UUID.test(profile.trim());
+  const accountInvalid = accountSid.trim() !== '' && !UUID.test(accountSid.trim());
+  const changed = {
+    fromNumber: fromClean !== (t.fromNumber ?? ''),
+    applicationId: appId.trim() !== (t.applicationId ?? ''),
+    publicKey: publicKey.trim() !== (t.publicKey ?? ''),
+    messagingProfileId: profile.trim() !== (t.messagingProfileId ?? ''),
+    accountSid: accountSid.trim() !== (t.accountSid ?? ''),
+  };
+  const dirty = apiKey.trim() !== '' || Object.values(changed).some(Boolean);
+  const complete = hasKey || (apiKey.trim() !== '' && fromClean !== '');
+  const invalid = fromInvalid || appInvalid || keyInvalid || profileInvalid || accountInvalid;
+
+  const save = async () => {
+    if (!dirty || !complete || invalid || saving) return;
+    setSaving(true);
+    setError(null);
+    setFields({});
+    try {
+      const telnyx: NonNullable<IntegrationsUpdate['telnyx']> = {};
+      if (apiKey.trim()) telnyx.apiKey = apiKey.trim();
+      if (changed.fromNumber) telnyx.fromNumber = fromClean;
+      if (changed.applicationId) telnyx.applicationId = appId.trim();
+      if (changed.publicKey) telnyx.publicKey = publicKey.trim();
+      if (changed.messagingProfileId) telnyx.messagingProfileId = profile.trim();
+      if (changed.accountSid) telnyx.accountSid = accountSid.trim();
+      apply.integrations(await saveIntegrations({ telnyx }));
+      setApiKey('');
+      toast.success('Telnyx saved', 'Send yourself a test text to make sure it works.');
+    } catch (e) {
+      const refused = refusal(
+        e,
+        ['telnyx.apiKey', 'telnyx.fromNumber', 'telnyx.applicationId', 'telnyx.publicKey', 'telnyx.messagingProfileId', 'telnyx.accountSid'],
+        'Telnyx could not be saved.',
+      );
+      setFields(refused.fields);
+      setError(refused.notice);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const remove = async () => {
+    try {
+      apply.integrations(await saveIntegrations({ telnyx: { apiKey: '', fromNumber: '', applicationId: '', publicKey: '', messagingProfileId: '', accountSid: '' } }));
+      toast.success('Telnyx removed', 'Reminders now go by email only.');
+    } catch (e) {
+      toast.error('Telnyx was not removed', errorMessage(e));
+      throw e;
+    }
+  };
+
+  const toClean = cleanPhone(to);
+  const toValid = E164.test(toClean);
+  const fixedNames = [env?.apiKey && 'TELNYX_API_KEY', env?.fromNumber && 'TELNYX_FROM_NUMBER', env?.applicationId && 'TELNYX_APPLICATION_ID', env?.publicKey && 'TELNYX_PUBLIC_KEY'].filter(Boolean).join(', ');
+
+  return (
+    <>
+      {!t.configured ? <p className="ix-lead">Until this is connected, reminders go out by email only. Telnyx charges a small amount per text and per minute of calling.</p> : null}
+      {callback ? (
+        <Notice tone="warning" title="Add a callback number to place calls">
+          {callback === 'twilio_number'
+            ? 'The callback number is your Telnyx number, which places the calls. Every call has to end with a different number people can call back on, so no reminder calls are placed until you change it. '
+            : 'Every reminder call ends by saying a number people can call back on, and it cannot be your Telnyx number. Until you add one, no reminder calls are placed. Texts and emails still go out. '}
+          <Link className="adm-textlink" to="/admin/settings#callback">
+            Add it in Settings, under AI assistant
+          </Link>
+          .
+        </Notice>
+      ) : null}
+      {t.configured && !t.calls ? (
+        <Notice tone="warning" title="Add the TeXML Application and the public key to place calls">
+          Texts can go out now. Reminder calls also need the TeXML Application ID and your Telnyx public key below. Until both are saved, reminder calls are skipped.
+        </Notice>
+      ) : null}
+      <Steps>
+        <Step title="Use your Telnyx account" done={hasKey}>
+          <p>
+            Sign in at <Ext href="https://portal.telnyx.com/">portal.telnyx.com</Ext>. An account you already use for another product works. Under <strong>API Keys</strong>, create a key for this booking page.
+          </p>
+        </Step>
+        <Step title="Get a number and a Messaging Profile" done={t.configured}>
+          <p>
+            Under <strong>Numbers</strong>, buy a number that can do both <strong>SMS</strong> and <strong>Voice</strong>, or use one you have. Under <strong>Messaging</strong>, create a Messaging Profile, put the address below in its inbound webhook, and assign the number to it. Then a reply of "C" confirms the meeting and anything else gets the reschedule link.
+          </p>
+          <CopyField value={smsUrl} label="Messaging Profile webhook (texts people send)" />
+          <p>
+            Texting people in the United States needs a one-time registration: A2P 10DLC for a local number, or toll-free verification for a toll-free one. Telnyx walks you through it under Messaging.
+          </p>
+        </Step>
+        <Step title="Create a TeXML Application for the calls" done={t.calls}>
+          <p>
+            Under <strong>Voice</strong>, <strong>Programmable Voice</strong>, create a <strong>TeXML Application</strong>. Set the voice method to <strong>POST</strong>, the webhook URL and the status callback to the addresses below (status method POST too). Give it an <strong>Outbound Voice Profile</strong> that allows the countries you call, then assign your number to this application.
+          </p>
+          <CopyField value={voiceUrl} label="Webhook URL (someone calls your number)" />
+          <CopyField value={statusUrl} label="Status callback URL" />
+          <p>
+            Someone who calls the number hears that it only places automated reminders, and the number to call instead.
+          </p>
+        </Step>
+        <Step title="Paste your Telnyx details" done={t.calls}>
+          <p>
+            The public key is under <strong>Keys and Credentials</strong>, <strong>Public Key</strong>. It proves that the messages reaching this page really come from Telnyx. It is not a secret.
+          </p>
+          <div className="ix-form">
+            <div className="adm-grid2">
+              <Field label="Telnyx API key" error={fields['telnyx.apiKey']}>
+                <SecretField fixed={env?.apiKey} saved={hasKey} masked={t.apiKeyMasked} value={apiKey} onChange={edit(setApiKey, 'telnyx.apiKey')} placeholder="KEY..." onClear={hasKey ? () => setConfirmRemove(true) : undefined} />
+              </Field>
+              <Field
+                label="Your Telnyx number"
+                hint={env?.fromNumber ? 'Set in your deployment settings (TELNYX_FROM_NUMBER).' : 'With the country code, like +14155550123.'}
+                error={fromInvalid ? 'Use the international format, for example +14155550123.' : fields['telnyx.fromNumber']}
+              >
+                <Input type="tel" inputMode="tel" autoComplete="off" value={from} placeholder="+14155550123" disabled={!!env?.fromNumber} onChange={(e) => edit(setFrom, 'telnyx.fromNumber')(e.target.value)} />
+              </Field>
+            </div>
+            <div className="adm-grid2">
+              <Field label="TeXML Application ID" error={appInvalid ? 'A TeXML Application ID is a long number.' : fields['telnyx.applicationId']}>
+                <Input autoComplete="off" spellCheck={false} inputMode="numeric" value={appId} placeholder="1293384261075731499" disabled={!!env?.applicationId} onChange={(e) => edit(setAppId, 'telnyx.applicationId')(e.target.value)} />
+              </Field>
+              <Field label="Public key" error={keyInvalid ? 'Copy the whole key: 44 characters ending in =.' : fields['telnyx.publicKey']}>
+                <Input autoComplete="off" spellCheck={false} value={publicKey} placeholder="44 characters ending in =" disabled={!!env?.publicKey} onChange={(e) => edit(setPublicKey, 'telnyx.publicKey')(e.target.value)} />
+              </Field>
+            </div>
+            <div className="adm-grid2">
+              <Field label="Messaging Profile ID" optional hint="Texts go out with this profile when it is set." error={profileInvalid ? 'Copy the ID from the profile, for example 0f512bda-ae1e-4597-8e11-e5f5686b97d3.' : fields['telnyx.messagingProfileId']}>
+                <Input autoComplete="off" spellCheck={false} value={profile} placeholder="0f512bda-..." onChange={(e) => edit(setProfile, 'telnyx.messagingProfileId')(e.target.value)} />
+              </Field>
+              <Field label="Account ID" optional hint="Found from the API key when left empty." error={accountInvalid ? 'An account ID looks like 6a9a7976-012e-45d2-9258-6f5dc68d861e.' : fields['telnyx.accountSid']}>
+                <Input autoComplete="off" spellCheck={false} value={accountSid} placeholder="Found automatically" onChange={(e) => edit(setAccountSid, 'telnyx.accountSid')(e.target.value)} />
+              </Field>
+            </div>
+            {fixedNames ? <EnvNote names={fixedNames} /> : null}
+            {error ? (
+              <Notice tone="danger" title="Not saved">
+                {error}
+              </Notice>
+            ) : null}
+            <div className="ix-actions">
+              <Button variant={t.configured ? 'secondary' : 'primary'} disabled={!dirty || !complete || invalid} loading={saving} loadingLabel="Saving" onClick={() => void save()}>
+                Save Telnyx details
+              </Button>
+            </div>
+          </div>
+        </Step>
+      </Steps>
+
+      <IxBlock title="Send a test">
+        <div className="ix-test">
+          <Field label="Your mobile number" className="ix-test__field" error={toClean !== '' && !toValid ? 'Use the international format, for example +14155550123.' : undefined}>
+            <Input type="tel" inputMode="tel" autoComplete="tel" value={to} placeholder="+14155550123" onChange={(e) => setTo(e.target.value)} />
+          </Field>
+          <Button variant="secondary" iconLeft={<MessageSquareText size={15} />} disabled={!t.configured || !toValid || test.status === 'running'} onClick={() => void runTest({ channel: 'sms', to: toClean })}>
+            Send test text
+          </Button>
+          <Button variant="secondary" iconLeft={<PhoneCall size={15} />} disabled={!t.calls || !toValid || test.status === 'running'} onClick={() => void runTest({ channel: 'call', to: toClean })}>
+            Call me
+          </Button>
+        </div>
+        {!t.configured ? <p className="ix-text">Save your Telnyx details first.</p> : !t.calls ? <p className="ix-text">A test call needs the TeXML Application ID and the public key. Texts can be tested now.</p> : null}
+        <TestResult state={test} />
+      </IxBlock>
+
+      <ConfirmDialog
+        open={confirmRemove}
+        onClose={() => setConfirmRemove(false)}
+        onConfirm={remove}
+        tone="danger"
+        title="Remove Telnyx?"
+        description="Reminder texts and calls stop. Email reminders keep going."
+        confirmLabel="Remove Telnyx"
+      />
+    </>
   );
 }
 
@@ -1043,7 +1337,7 @@ function AssistantCard({ open, onToggle }: CardProps) {
   const apply = useApply();
   const toast = useToast();
   const a = data.integrations.anthropic;
-  const twilio = data.integrations.twilio;
+  const line = phoneLine(data.integrations);
   const site = data.site;
   const name = site.assistant.name;
   const owner = firstName(site.profile.name);
@@ -1119,8 +1413,12 @@ function AssistantCard({ open, onToggle }: CardProps) {
         </div>
       </div>
 
-      {!canCall(twilio) ? (
-        <Notice tone="info">Reminder calls also need Twilio with a phone number, in the card above. You can add this key now and it will be used as soon as calls are on.</Notice>
+      {!line.calls ? (
+        <Notice tone="info">
+          {line.provider === 'telnyx'
+            ? 'Reminder calls also need Telnyx with a number, the TeXML Application and the public key, in the card above. You can add this key now and it will be used as soon as calls are on.'
+            : 'Reminder calls also need Twilio with a phone number, in the card above. You can add this key now and it will be used as soon as calls are on.'}
+        </Notice>
       ) : null}
 
       <Steps>
@@ -1242,7 +1540,8 @@ export default function IntegrationsPage() {
 
   const googleDone = integ.google.ownerConnected && ownerHost.google?.status !== 'needs_reconnect' && integ.google.configured;
   const emailDone = integ.email.resolved !== 'none';
-  const twilioDone = integ.twilio.configured && canCall(integ.twilio) && !callbackProblem(data.site.assistant, integ.twilio.fromNumber);
+  const line = phoneLine(integ);
+  const twilioDone = line.configured && line.calls && !callbackProblem(data.site.assistant, line.fromNumber);
   const done: Record<CardId, boolean> = { google: googleDone, email: emailDone, twilio: twilioDone, assistant: integ.anthropic.configured };
 
   const [open, setOpen] = useState<Set<CardId>>(() => {
@@ -1340,7 +1639,7 @@ export default function IntegrationsPage() {
       <div className="ix-list">
         <GoogleCard open={open.has('google')} onToggle={() => toggle('google')} />
         <EmailCard open={open.has('email')} onToggle={() => toggle('email')} />
-        <TwilioCard open={open.has('twilio')} onToggle={() => toggle('twilio')} />
+        <PhoneCard open={open.has('twilio')} onToggle={() => toggle('twilio')} />
         <AssistantCard open={open.has('assistant')} onToggle={() => toggle('assistant')} />
       </div>
 

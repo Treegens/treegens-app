@@ -87,8 +87,15 @@ const texted = (xml: string): string => unescapeXml(/<Message>([\s\S]*?)<\/Messa
 // ───────────────────────── tests ─────────────────────────
 
 describe('webhook route table', () => {
-  it('holds exactly the three Twilio entry points', () => {
-    expect(routes.map((r) => `${r.method} ${r.pattern}`)).toEqual(['POST /twilio/voice/:step', 'POST /twilio/sms', 'POST /twilio/sms/status']);
+  it('holds exactly the three Twilio entry points and the three Telnyx ones', () => {
+    expect(routes.map((r) => `${r.method} ${r.pattern}`)).toEqual([
+      'POST /twilio/voice/:step',
+      'POST /twilio/sms',
+      'POST /twilio/sms/status',
+      'POST /telnyx/voice/:step',
+      'POST /telnyx/sms',
+      'POST /telnyx/sms/status',
+    ]);
   });
 
   it('answers 404 for an unknown call step and 405 for anything but POST', async () => {

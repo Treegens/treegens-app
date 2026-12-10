@@ -26,7 +26,7 @@
  *   PUT    /dev/fail                     { service, mode?, status?, code?, message?, ms?, times?, account? }
  *   DELETE /dev/fail[?service=]          clear one service, or all of them
  *   GET    /dev/jobs                     queued jobs, soonest first        → { now, jobs: [...] }
- *   GET    /dev/calls                    calls placed through mock Twilio  → { calls: [...] }
+ *   GET    /dev/calls                    calls placed through mock Twilio or Telnyx  → { calls: [...] }
  *   GET    /dev/bookings                 every booking with its manage link → { bookings: [...] }
  *   GET    /dev/kv?prefix= | ?key=       raw look into the store           → { keys } | { key, value }
  *   PUT    /dev/kv                       { key, value } writes one raw record (old-shape data for tests)
@@ -59,6 +59,8 @@ export const DEV_GOOGLE_EVENT_PREFIX = 'dev/google-events/';
 export const DEV_FAIL_PREFIX = 'dev/fail/';
 /** `dev/twilio-calls/<sid>`: calls the mock Twilio was asked to place. */
 export const DEV_TWILIO_CALL_PREFIX = 'dev/twilio-calls/';
+/** `dev/telnyx-calls/<id>`: calls the mock Telnyx was asked to place (the call id without its "v3:"). */
+export const DEV_TELNYX_CALL_PREFIX = 'dev/telnyx-calls/';
 /** Replies the mock model gives next, first in first out. Empty = it answers from the caller's words. */
 export const DEV_LLM_SCRIPT_KEY = 'dev/llm-script';
 /** `dev/ics/<name>`: calendar feeds the mock serves at `${DEV_ICS_ORIGIN}/<name>.ics`. */
@@ -504,8 +506,8 @@ export const routes: Route[] = [
 
   route('GET', '/dev/calls', async ({ ctx }) => {
     assertDev(ctx);
-    // One entry per call the mock Twilio accepted, joined with our own record of that call.
-    const placed = await readPrefix<Record<string, unknown>>(ctx.kv, DEV_TWILIO_CALL_PREFIX);
+    // One entry per call the mock Twilio or the mock Telnyx accepted, joined with our own record of that call.
+    const placed = [...(await readPrefix<Record<string, unknown>>(ctx.kv, DEV_TWILIO_CALL_PREFIX)), ...(await readPrefix<Record<string, unknown>>(ctx.kv, DEV_TELNYX_CALL_PREFIX))];
     const calls = [];
     for (const { value } of placed) {
       const callId = typeof value.callId === 'string' ? value.callId : '';

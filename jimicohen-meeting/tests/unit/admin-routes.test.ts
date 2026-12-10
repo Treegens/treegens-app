@@ -1704,11 +1704,15 @@ describe('integrations', () => {
       apiBaseUrl: `${TEST_BASE_URL}/api`,
       google: { configured: false, redirectUri: `${TEST_BASE_URL}/api/google/callback`, ownerConnected: false },
       twilio: { configured: false, calls: false },
+      // Telnyx is the second phone service; Twilio stays the one in use until the owner switches.
+      telnyx: { configured: false, calls: false },
+      phone: { provider: 'twilio', configured: false, calls: false },
       anthropic: { configured: false, model: 'claude-haiku-5-5' },
       email: { setting: 'auto', resolved: 'none', resendConfigured: false, gmailAvailable: false, fromEmail: '' },
       environment: {
         google: { clientId: false, clientSecret: false },
         twilio: { accountSid: false, authToken: false, fromNumber: false },
+        telnyx: { apiKey: false, applicationId: false, fromNumber: false, publicKey: false, messagingProfileId: false, accountSid: false },
         anthropic: { apiKey: false },
         resend: { apiKey: false },
       },
@@ -1810,6 +1814,7 @@ describe('integrations', () => {
     expect(status.environment).toEqual({
       google: { clientId: true, clientSecret: true },
       twilio: { accountSid: true, authToken: false, fromNumber: false },
+      telnyx: { apiKey: false, applicationId: false, fromNumber: false, publicKey: false, messagingProfileId: false, accountSid: false },
       anthropic: { apiKey: true },
       resend: { apiKey: false },
     });

@@ -75,7 +75,7 @@ function useInfo(): { info: PlatformInfo | null; failed: boolean } {
 const FEATURES = [
   { icon: CalendarCheck2, title: 'Straight into your calendar', text: 'People pick a time that suits them. It lands in Google Calendar with a Meet link.' },
   { icon: Users, title: 'Meet as a team', text: 'Joint meetings only offer the times when everyone is free.' },
-  { icon: BellRing, title: 'Reminders by email and text', text: 'Emails go out a day and an hour before. Texts too, once you connect a Twilio number.' },
+  { icon: BellRing, title: 'Reminders by email and text', text: 'Emails go out a day and an hour before. Texts too, once you connect a phone line (Twilio or Telnyx).' },
   { icon: Globe, title: 'Every time zone', text: 'Your guests see times in their own zone. You never do the sums.' },
 ];
 
@@ -278,7 +278,7 @@ function Home() {
                 <li>
                   <Check size={18} aria-hidden="true" />
                   <span>
-                    <strong>You connect the phone line.</strong> Calls go out once you add your own Twilio number, and a number guests can call back, in your dashboard. Until then no call is offered or made.
+                    <strong>You connect the phone line.</strong> Calls go out once you connect a phone line (Twilio or Telnyx), and a number guests can call back, in your dashboard. Until then no call is offered or made.
                   </span>
                 </li>
                 <li>

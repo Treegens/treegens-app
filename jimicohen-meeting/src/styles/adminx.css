@@ -1780,6 +1780,20 @@
   font-size: var(--a-text-md);
 }
 
+/* Texts and reminder calls: which phone service is in use (Twilio or Telnyx). */
+.ix-provider {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+
+.ix-provider .ix-text {
+  flex: 1 1 240px;
+  margin: 0;
+}
+
 .ix-ok {
   display: flex;
   align-items: flex-start;

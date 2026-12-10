@@ -20,6 +20,7 @@ import { BRAND_CHOICES, shortLinkRows } from '../brands';
 import { firstName, sameJson } from '../format';
 import { useAdmin } from '../state';
 import '../../styles/adminx.css';
+import { phoneLine } from '../../../shared/phone';
 
 type AssistantDraft = Omit<AssistantSettings, 'model' | 'callbackNumber'> & { callbackNumber: string };
 
@@ -93,8 +94,8 @@ function hourLabel(hour: number): string {
   return new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit', timeZone: 'UTC' }).format(d);
 }
 
-/** First problem that blocks saving, in words. `twilioNumber` is the number calls come from. */
-function problemOf(d: Draft, twilioNumber: string | undefined): string | null {
+/** First problem that blocks saving, in words. `twilioNumber` is the number calls come from (Twilio's or Telnyx's, named by `service`). */
+function problemOf(d: Draft, twilioNumber: string | undefined, service: 'Twilio' | 'Telnyx' = 'Twilio'): string | null {
   if (!d.profile.name.trim()) return 'Your name cannot be empty.';
   for (const l of d.profile.links) {
     const label = l.label.trim();
@@ -108,7 +109,7 @@ function problemOf(d: Draft, twilioNumber: string | undefined): string | null {
   if (d.assistant.callWindowStartHour >= d.assistant.callWindowEndHour) return 'Calls must start before they end.';
   const callback = cleanPhone(d.assistant.callbackNumber.trim());
   if (callback && !E164.test(callback)) return 'Write the callback number with its country code, for example +14155550123.';
-  if (callback && callbackProblem({ callbackNumber: callback }, twilioNumber) === 'twilio_number') return 'The callback number is your Twilio number, which places the calls. Use a different number people can call back on.';
+  if (callback && callbackProblem({ callbackNumber: callback }, twilioNumber) === 'twilio_number') return `The callback number is your ${service} number, which places the calls. Use a different number people can call back on.`;
   if (!d.booking.consentText.trim()) return 'The consent wording cannot be empty.';
   if (d.booking.privacyUrl.trim() && !/^https:\/\//i.test(d.booking.privacyUrl.trim())) return 'The privacy link must start with https://';
   if (d.email.replyTo.trim() && !EMAIL.test(d.email.replyTo.trim())) return 'The reply-to address is not a full email address.';
@@ -226,8 +227,10 @@ export default function SettingsPage() {
   useUnsavedGuard(dirty);
   // An address that is in use cannot be emptied again: notices need somewhere to go.
   const noticesProblem = base.noticesTo && !draft.noticesTo.trim() ? 'Enter the address your booking notices should go to.' : null;
-  const twilioNumber = data.integrations.twilio.fromNumber;
-  const problem = dirty ? (problemOf(draft, twilioNumber) ?? noticesProblem ?? serverProblem) : null;
+  // The number calls come from, with the phone service in use (Twilio or Telnyx).
+  const line = phoneLine(data.integrations);
+  const twilioNumber = line.fromNumber;
+  const problem = dirty ? (problemOf(draft, twilioNumber, line.name) ?? noticesProblem ?? serverProblem) : null;
 
   const set = <K extends Exclude<keyof Draft, 'noticesTo' | 'phone' | 'textMe'>>(key: K, patch: Partial<Draft[K]>) => {
     setDraft((d) => ({ ...d, [key]: { ...d[key], ...patch } }));
@@ -246,7 +249,9 @@ export default function SettingsPage() {
   const languageKnown = LANGUAGES.some((l) => l.value === draft.assistant.language);
   // Polly's generative voice is billed at a higher rate than the neural ones.
   const voiceHint = showCustomVoice
-    ? 'The exact name of a Twilio voice, for example Polly.Joanna-Neural.'
+    ? line.provider === 'telnyx'
+      ? 'The exact name of a voice Telnyx speaks, for example Polly.Joanna-Neural.'
+      : 'The exact name of a Twilio voice, for example Polly.Joanna-Neural.'
     : /-Generative$/i.test(draft.assistant.voice)
       ? 'The most natural voice. It costs about four times as much per spoken character as the standard voices.'
       : 'How your assistant sounds on the phone.';
@@ -440,10 +445,10 @@ export default function SettingsPage() {
             label="Callback number"
             hint={
               callbackShown
-                ? `Every call and voicemail ends with "To reach ${owner}, call ${callbackShown}." It cannot be your Twilio number.`
-                : 'Every call and voicemail ends by saying a number people can call back on. Without one, no reminder calls are placed. It cannot be your Twilio number.'
+                ? `Every call and voicemail ends with "To reach ${owner}, call ${callbackShown}." It cannot be your ${line.name} number.`
+                : `Every call and voicemail ends by saying a number people can call back on. Without one, no reminder calls are placed. It cannot be your ${line.name} number.`
             }
-            error={callbackOff ? 'Write it with the country code, for example +14155550123.' : callbackIsTwilio ? 'This is your Twilio number, which places the calls. Use a different one.' : undefined}
+            error={callbackOff ? 'Write it with the country code, for example +14155550123.' : callbackIsTwilio ? `This is your ${line.name} number, which places the calls. Use a different one.` : undefined}
             action={
               !callbackTyped && ownerHost.phone ? (
                 <button type="button" className="adm-textbtn" onClick={() => set('assistant', { callbackNumber: ownerHost.phone ?? '' })}>
@@ -595,9 +600,9 @@ export default function SettingsPage() {
             onChange={(on) => setOwn({ textMe: on })}
             label="Text me about bookings"
             description={
-              data.integrations.twilio.configured
+              line.configured
                 ? 'New, moved and cancelled bookings, and any reminder texts you set up for the host.'
-                : 'New, moved and cancelled bookings, and any reminder texts you set up for the host. Texts go out once Twilio is connected under Integrations.'
+                : `New, moved and cancelled bookings, and any reminder texts you set up for the host. Texts go out once ${line.name} is connected under Integrations.`
             }
           />
         </div>

@@ -28,12 +28,36 @@
  *     https://github.com/team-telnyx/telnyx-node/blob/master/src/lib/webhooks.ts
  */
 import { createPublicKey, verify as verifySignature, type KeyObject } from 'node:crypto';
+import { parsePhoneNumberFromString as parseWithNumberTypes } from 'libphonenumber-js/max';
 import type { TelnyxSecrets } from '../../shared/types';
 import { hmacHex, safeEqual } from './crypto';
 import type { Ctx } from './ctx';
 import { readText } from './http';
 import { cacheGet, cacheSet, getSecrets } from './repo';
-import { DeadlineError, withDeadline } from './twilio';
+import { DeadlineError, isRestrictedNumber, withDeadline } from './twilio';
+
+// ───────────────────────── where Telnyx may call and text ─────────────────────────
+
+/** Area codes that bill the caller or carry no person (premium 900 and 976 information lines). */
+const PAID_AREA_CODES = new Set(['900', '976']);
+
+/**
+ * Telnyx calls and texts go only to numbers in the United States and Canada: +1, a number libphonenumber
+ * places in the US or Canada (so no other North American Numbering Plan country such as Jamaica), and not a
+ * premium, shared cost or personal number. Null when the number may be used, else the skip reason.
+ */
+export function telnyxDestinationProblem(e164: string): 'outside_us_canada' | null {
+  if (!/^\+1\d{10}$/.test(e164)) return 'outside_us_canada';
+  try {
+    const phone = parseWithNumberTypes(e164);
+    if (!phone || !phone.isValid()) return 'outside_us_canada';
+    if (phone.country !== 'US' && phone.country !== 'CA') return 'outside_us_canada';
+  } catch {
+    return 'outside_us_canada';
+  }
+  if (PAID_AREA_CODES.has(e164.slice(2, 5)) || isRestrictedNumber(e164)) return 'outside_us_canada';
+  return null;
+}
 
 // ───────────────────────── account ─────────────────────────
 
@@ -54,6 +78,7 @@ export async function getTelnyxAccount(ctx: Ctx): Promise<TelnyxAccount | null> 
     publicKey: stored.publicKey?.trim() ?? '',
     ...(stored.messagingProfileId?.trim() ? { messagingProfileId: stored.messagingProfileId.trim() } : {}),
     ...(stored.accountSid?.trim() ? { accountSid: stored.accountSid.trim() } : {}),
+    smsEnabled: stored.smsEnabled === true,
     provider: ctx.env.mockProviders ? 'mock' : 'telnyx',
   };
 }

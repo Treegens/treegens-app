@@ -174,6 +174,8 @@ const SKIP_REASONS: Record<string, string> = {
   rule_disabled: 'this reminder was switched off or removed',
   unsupported_channel: 'this kind of message cannot be sent on this channel',
   host_missing: 'the host no longer exists',
+  sms_switched_off: 'texts switched off until 10DLC approval',
+  outside_us_canada: 'calls and texts through Telnyx only go to numbers in the US and Canada',
 };
 
 function skipText(reason: string): string {
@@ -1547,7 +1549,7 @@ export async function deliverMessage(ctx: Ctx, job: Job, extra?: JobRunExtra): P
         return {
           ok: true,
           provider: result.provider,
-          detail: `to ${address} via ${result.provider}. Twilio did not confirm it in time, so it may not have arrived. It is not sent again, so nobody gets it twice.`,
+          detail: `to ${address} via ${result.provider}. ${result.provider === 'telnyx' ? 'Telnyx' : 'Twilio'} did not confirm it in time, so it may not have arrived. It is not sent again, so nobody gets it twice.`,
         };
       }
     } else {

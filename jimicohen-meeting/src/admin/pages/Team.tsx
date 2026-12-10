@@ -21,6 +21,7 @@ import { CopyField, ImageField } from '../components/x/bits';
 import { firstName, slugify } from '../format';
 import { useAdmin } from '../state';
 import '../../styles/adminx.css';
+import { phoneLine } from '../../../shared/phone';
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const E164 = /^\+[1-9]\d{6,14}$/;
@@ -398,9 +399,9 @@ function EditDialog({ host, onClose, onSaved }: EditDialogProps) {
           onChange={setTexts}
           label={`Text ${host ? firstName(host.name) || 'them' : 'them'} about bookings`}
           description={
-            data.integrations.twilio.configured
+            phoneLine(data.integrations).configured
               ? 'New, moved and cancelled bookings, and any reminder texts set up for the hosts.'
-              : 'New, moved and cancelled bookings, and any reminder texts set up for the hosts. Texts go out once Twilio is connected.'
+              : `New, moved and cancelled bookings, and any reminder texts set up for the hosts. Texts go out once ${phoneLine(data.integrations).name} is connected.`
           }
         />
         {error ? (

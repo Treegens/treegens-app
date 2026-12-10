@@ -199,7 +199,7 @@ const KIND_WORDS: Record<string, string> = {
 export function describeTimeline(entry: Pick<TimelineEntry, 'type'>): TimelineView {
   const exact = EXACT[entry.type];
   if (exact) return exact;
-  // "undelivered": Twilio took the text, then the carrier did not deliver it (sms.ts handleSmsStatus).
+  // "undelivered": Twilio or Telnyx took the text, then the carrier did not deliver it (sms.ts recordUndelivered).
   const m = /^([a-z_]+?)_(email|sms|call)_(sent|failed|skipped|undelivered)$/.exec(entry.type);
   if (m) {
     const kind = KIND_WORDS[m[1]] ?? sentenceCase(m[1]);
@@ -219,6 +219,7 @@ const PROVIDER_NAMES: Record<string, string> = {
   resend: 'Resend',
   gmail: 'Gmail',
   twilio: 'Twilio',
+  telnyx: 'Telnyx',
   google: 'Google',
   mock: 'the test outbox',
 };
@@ -228,7 +229,7 @@ const PROVIDER_NAMES: Record<string, string> = {
  * message by its id ("to sam@example.com via resend"); this writes the name people know.
  */
 export function describeTimelineDetail(detail: string): string {
-  return detail.replace(/\bvia (resend|gmail|twilio|google|mock)\b/gi, (_match, id: string) => `via ${PROVIDER_NAMES[id.toLowerCase()]}`);
+  return detail.replace(/\bvia (resend|gmail|twilio|telnyx|google|mock)\b/gi, (_match, id: string) => `via ${PROVIDER_NAMES[id.toLowerCase()]}`);
 }
 
 function sentenceCase(raw: string): string {

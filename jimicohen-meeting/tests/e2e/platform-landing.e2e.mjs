@@ -65,7 +65,7 @@ export default defineSuite('platform-landing', { mockCreds: true }, async (t) =>
       await call.getByRole('heading', { name: 'A call from an AI assistant, about 5 minutes before', level: 2 }).waitFor();
       await call.getByText('Only if your guest says yes.').waitFor();
       await call.getByText('so the phone rings between 5 and 3 minutes before the start', { exact: false }).waitFor();
-      await call.getByText('Calls go out once you add your own Twilio number', { exact: false }).waitFor();
+      await call.getByText('Calls go out once you connect a phone line (Twilio or Telnyx)', { exact: false }).waitFor();
       await call.getByText('Until then no call is offered or made.', { exact: false }).waitFor();
       // What the call says, in the words the call really uses (server/lib/voice.ts).
       const script = (await call.getByTestId('call-script').innerText()).replace(/\s+/g, ' ');

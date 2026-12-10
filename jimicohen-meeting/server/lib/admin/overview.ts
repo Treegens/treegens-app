@@ -14,7 +14,8 @@ import { getBookingIndex, getBookings, getSite, listEventTypes, listHosts } from
 import { computeSlots } from '../slots';
 import { firstName, joinNames } from '../templates';
 import { formatInZone, type Interval, isValidZone, zonedToUtcMs } from '../time';
-import { twilioFeatures } from '../twilio';
+import { phoneFeatures } from '../phone';
+import { phoneLine } from '../../../shared/phone';
 import { isEmail } from '../validate';
 import { integrationsStatus } from './integrations';
 import { hostMap, ownerOf, toAdminBooking } from './view';
@@ -232,6 +233,11 @@ function quoted(titles: string[]): string {
   return rest > 0 ? `${shown.join(', ')} and ${rest} more` : joinNames(shown);
 }
 
+/** "Twilio" or "Telnyx": the phone service in use. */
+function phoneName(integrations: IntegrationsStatus): 'Twilio' | 'Telnyx' {
+  return phoneLine(integrations).name;
+}
+
 export function buildChecklist(p: { site: SiteSettings; owner: Host | null; eventTypes: EventType[]; integrations: IntegrationsStatus }): AdminOverview['checklist'] {
   const { site, owner, eventTypes, integrations } = p;
   return [
@@ -241,7 +247,12 @@ export function buildChecklist(p: { site: SiteSettings; owner: Host | null; even
     { key: 'event', label: 'Create your first event type', done: eventTypes.some((e) => e.active), href: LINK.events },
     { key: 'email', label: 'Choose how emails are sent', done: integrations.email.resolved !== 'none', href: LINK.email },
     // Texts and calls: a Messaging Service alone sends texts but cannot place a call.
-    { key: 'sms', label: 'Add Twilio for texts and reminder calls', done: integrations.twilio.configured && integrations.twilio.calls !== false, href: LINK.twilio },
+    {
+      key: 'sms',
+      label: `Add ${phoneName(integrations)} for texts and reminder calls`,
+      done: integrations.phone ? integrations.phone.configured && integrations.phone.calls : integrations.twilio.configured && integrations.twilio.calls !== false,
+      href: LINK.twilio,
+    },
     { key: 'assistant', label: 'Add an Anthropic key for the voice assistant', done: integrations.anthropic.configured, href: LINK.assistant },
     { key: 'design', label: 'Make the booking page yours', done: madeTheirOwn(site), href: LINK.design },
   ];
@@ -460,7 +471,7 @@ export function buildWarnings(
     if (needsTwilio.length > 0) {
       warnings.push({
         key: 'twilio_missing',
-        message: `${quoted(needsTwilio.map((e) => e.title))} ${needsTwilio.length === 1 ? 'has' : 'have'} reminders by text or phone call, but Twilio is not connected, so those reminders are skipped.`,
+        message: `${quoted(needsTwilio.map((e) => e.title))} ${needsTwilio.length === 1 ? 'has' : 'have'} reminders by text or phone call, but ${phoneName(integrations)} is not connected, so those reminders are skipped.`,
         href: LINK.twilio,
       });
     }
@@ -470,18 +481,21 @@ export function buildWarnings(
     if (needsNumber.length > 0) {
       warnings.push({
         key: 'twilio_missing',
-        message: `${quoted(needsNumber.map((e) => e.title))} ${needsNumber.length === 1 ? 'has' : 'have'} reminder calls, but reminder calls need a Twilio phone number and none is saved, so those calls are skipped. Texts still go out.`,
+        message:
+          phoneName(integrations) === 'Telnyx'
+            ? `${quoted(needsNumber.map((e) => e.title))} ${needsNumber.length === 1 ? 'has' : 'have'} reminder calls, but reminder calls through Telnyx also need the TeXML Application ID and the public key, so those calls are skipped. Texts still go out.`
+            : `${quoted(needsNumber.map((e) => e.title))} ${needsNumber.length === 1 ? 'has' : 'have'} reminder calls, but reminder calls need a Twilio phone number and none is saved, so those calls are skipped. Texts still go out.`,
         href: LINK.twilio,
       });
     }
   } else {
     // Every call ends with a number to call back on that is not the one calling (47 CFR 64.1200(b)(2)).
-    const callback = callbackProblem(site.assistant, integrations.twilio.fromNumber);
+    const callback = callbackProblem(site.assistant, phoneLine(integrations).fromNumber);
     const needsCallback = callback ? active.filter((e) => bookable(e) && e.reminders.some((r) => r.enabled && r.channel === 'call')) : [];
     if (needsCallback.length > 0) {
       const why =
         callback === 'twilio_number'
-          ? 'the callback number is your Twilio number, which places the calls. Every call has to end with a different number people can call back on'
+          ? `the callback number is your ${phoneName(integrations)} number, which places the calls. Every call has to end with a different number people can call back on`
           : 'no callback number is set. Every call has to end with a number people can call back on';
       warnings.push({
         key: 'callback_missing',
@@ -533,7 +547,7 @@ export function buildWarnings(
 export async function buildOverview(ctx: Ctx): Promise<AdminOverview> {
   const nowMs = ctx.now().getTime();
   const monthAgo = nowMs - 30 * DAY_MS;
-  const [site, hosts, eventTypes, index, features, trees] = await Promise.all([getSite(ctx), listHosts(ctx), listEventTypes(ctx), getBookingIndex(ctx), twilioFeatures(ctx), getTreeTotals(ctx)]);
+  const [site, hosts, eventTypes, index, features, trees] = await Promise.all([getSite(ctx), listHosts(ctx), listEventTypes(ctx), getBookingIndex(ctx), phoneFeatures(ctx), getTreeTotals(ctx)]);
   const integrations = await integrationsStatus(ctx, { site, hosts });
   const owner = ownerOf(hosts, site);
   const byId = hostMap(hosts);

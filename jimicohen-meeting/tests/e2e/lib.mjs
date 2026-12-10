@@ -650,6 +650,21 @@ class DevTools {
     return { status: res.status, xml, said, listens: xml.includes('<Gather '), hangsUp: xml.includes('<Hangup/>') };
   }
 
+  /**
+   * Plays Telnyx (TeXML) for a call, like voice(): the same steps under /telnyx/voice/, signed with the mock
+   * signature the dev server accepts in place of Telnyx's Ed25519 one. `call` is an entry of calls().
+   */
+  async telnyxVoice(call, step, fields = {}) {
+    const res = await this.visitor('192.76.120.10').request('POST', `/telnyx/voice/${step}`, {
+      query: call.callId ? { c: call.callId } : {},
+      form: { CallSid: call.sid, AccountSid: call.accountSid, From: call.from, To: call.to, ...fields },
+      headers: { 'telnyx-signature-ed25519': 'mock', 'telnyx-timestamp': String(Math.floor(Date.now() / 1000)) },
+    });
+    const xml = res.text;
+    const said = [...xml.matchAll(/<Say\b[^>]*>([\s\S]*?)<\/Say>/g)].map((m) => unescapeXml(m[1])).join(' ');
+    return { status: res.status, xml, said, listens: xml.includes('<Gather '), hangsUp: xml.includes('<Hangup/>') };
+  }
+
   /** A text message sent to our number. Returns { status, xml, reply }. */
   async inboundSms(from, body) {
     const res = await this.visitor('54.172.60.2').request('POST', '/twilio/sms', { form: { From: from, Body: body, MessageSid: `SM${'0'.repeat(32)}` } });

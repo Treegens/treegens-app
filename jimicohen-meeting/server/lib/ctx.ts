@@ -69,7 +69,8 @@ export interface Env {
     telnyxFromNumber?: string;
     telnyxPublicKey?: string;
     telnyxMessagingProfileId?: string;
-    telnyxAccountSid?: string;
+    /** TELNYX_SMS_ENABLED as set ("true" turns Telnyx texts on; any other value keeps them off; unset: the dashboard decides) */
+    telnyxSmsEnabled?: string;
     anthropicApiKey?: string;
     resendApiKey?: string;
     /** the platform's Stripe keys (treely.si plans); normally pasted on the Platform page instead */

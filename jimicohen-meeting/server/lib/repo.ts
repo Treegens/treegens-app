@@ -163,6 +163,7 @@ export function tidySecrets(input: Secrets | null | undefined): Secrets {
     out.telnyx = { apiKey: str(x.apiKey), applicationId: str(x.applicationId), fromNumber: str(x.fromNumber), publicKey: str(x.publicKey) };
     if (str(x.messagingProfileId)) out.telnyx.messagingProfileId = str(x.messagingProfileId);
     if (str(x.accountSid)) out.telnyx.accountSid = str(x.accountSid);
+    if (x.smsEnabled === true) out.telnyx.smsEnabled = true;
   }
   // Only a choice of Telnyx is kept: Twilio is what an absent choice means.
   if (input?.phone?.provider === 'telnyx') out.phone = { provider: 'telnyx' };
@@ -191,9 +192,13 @@ export function applySecretOverrides(stored: Secrets, overrides: Env['overrides'
       fromNumber: str(o.telnyxFromNumber) || stored.telnyx?.fromNumber || '',
       publicKey: str(o.telnyxPublicKey) || stored.telnyx?.publicKey || '',
       messagingProfileId: str(o.telnyxMessagingProfileId) || stored.telnyx?.messagingProfileId || '',
-      accountSid: str(o.telnyxAccountSid) || stored.telnyx?.accountSid || '',
+      accountSid: stored.telnyx?.accountSid || '',
+      // TELNYX_SMS_ENABLED decides when it is set ("true" is on, anything else off); otherwise the dashboard does.
+      smsEnabled: o.telnyxSmsEnabled !== undefined ? str(o.telnyxSmsEnabled).toLowerCase() === 'true' : stored.telnyx?.smsEnabled === true,
     },
-    phone: stored.phone,
+    // A Telnyx API key in the environment (the default account only) puts Telnyx in use, as the TWILIO_*
+    // values win over the dashboard.
+    phone: str(o.telnyxApiKey) ? { provider: 'telnyx' } : stored.phone,
     anthropic: { apiKey: str(o.anthropicApiKey) || stored.anthropic?.apiKey || '' },
     resend: { apiKey: str(o.resendApiKey) || stored.resend?.apiKey || '' },
   });

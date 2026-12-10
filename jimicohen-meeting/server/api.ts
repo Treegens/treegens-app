@@ -6,9 +6,9 @@
  *   - The app sends `X-Meeting-Account: <slug>` with every call made from an account's pages
  *     (treely.si/<slug>/...). No header: the default account, Jimi's (jimicohen.com/meeting, /meet, /pod).
  *   - An address that cannot carry a header (an image, a download, a navigation to Google, a webhook Twilio
- *     calls) names the account in its path: /meeting/api/a/<slug>/... A header that names another account
- *     than the path is refused.
- *   - Twilio's webhooks only ever go by the path, never by a header. Google's callback goes by its signed
+ *     or Telnyx calls) names the account in its path: /meeting/api/a/<slug>/... A header that names another
+ *     account than the path is refused.
+ *   - Twilio's and Telnyx's webhooks only ever go by the path, never by a header. Google's callback goes by its signed
  *     state (google.ts), Stripe's by the event's own data (billing.ts).
  *   - An unknown address answers 404.
  * The routes then run with that account's context: its prefixed store, its own keys, its own links.
@@ -49,7 +49,7 @@ function splitAccountPath(pathname: string): { slug: string | null; path: string
 }
 
 const PLATFORM_PATH = /^\/(platform|account|stripe)(\/|$)/;
-const WEBHOOK_PATH = /^\/twilio(\/|$)/;
+const WEBHOOK_PATH = /^\/(twilio|telnyx)(\/|$)/;
 const DEV_PATH = /^\/dev(\/|$)/;
 /** Dev views of one account's data; the rest of the dev routes look after the whole store. */
 const DEV_ACCOUNT_PATH = /^\/dev\/(bookings|jobs|calls)\/?$/;
@@ -58,7 +58,7 @@ const CLOSED_PUBLIC = [/^\/public\/event\//, /^\/public\/slots\/?$/, /^\/public\
 
 /**
  * Which account a request names, and how: by the path (/meeting/api/a/<slug>/...), by the header, by the
- * Google state, or not at all (the default account). Twilio's webhooks are only ever taken by their path:
+ * Google state, or not at all (the default account). Twilio's and Telnyx's webhooks are only ever taken by their path:
  * a header on them is not looked at. Throws 400 when the path and the header name two accounts. Pure.
  */
 export function requestAccount(req: Request, url: URL): { slug: string | null; via: 'path' | 'header' | 'state' | 'none'; path: string; rest: string } {

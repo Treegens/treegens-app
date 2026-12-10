@@ -15,6 +15,7 @@ import { OffsetInput } from '../Fields';
 import { FieldGroup, Notice, Section } from '../Page';
 import { type HostGap, hostGap, unreachableHosts } from './reach';
 import type { TabProps } from './shared';
+import { phoneLine } from '../../../../shared/phone';
 
 const MAX_OFFSET = 43200;
 
@@ -57,8 +58,9 @@ export function RemindersTab({ draft, update, errors }: TabProps) {
   const hosts = useMemo(() => data.hosts.filter((h) => draft.hostIds.includes(h.id)), [data.hosts, draft.hostIds]);
   const gapOf = (rule: ReminderRule) => (rule.audience === 'host' ? hostGap(rule.channel, unreachableHosts(rule.channel, hosts), ownerHost.id) : null);
 
-  // A Messaging Service sends texts but cannot call: calls need a Twilio number of their own.
-  const calls = integ.twilio.calls ?? (integ.twilio.configured && !!integ.twilio.fromNumber);
+  // The phone service in use (Twilio or Telnyx). A Twilio Messaging Service sends texts but cannot call.
+  const line = phoneLine(integ);
+  const calls = line.calls;
   const gmail = integ.email.gmailProblem;
   const channels: Record<ReminderChannel, ChannelState> = {
     email: {
@@ -77,21 +79,23 @@ export function RemindersTab({ draft, update, errors }: TabProps) {
       href: gmail ? '/admin/integrations#google' : '/admin/integrations#email',
     },
     sms: {
-      ready: integ.twilio.configured,
-      detail: integ.twilio.configured ? `Sent from ${integ.twilio.fromNumber || 'your Twilio number'}` : 'Not connected yet',
+      ready: line.configured,
+      detail: line.configured ? `Sent from ${line.fromNumber || `your ${line.name} number`}` : 'Not connected yet',
       missing: 'Texts are not connected yet',
       href: '/admin/integrations#twilio',
     },
     call: {
       ready: calls,
-      detail: !integ.twilio.configured
+      detail: !line.configured
         ? 'Not connected yet'
         : !calls
-          ? 'Needs a Twilio phone number'
+          ? line.provider === 'telnyx'
+            ? 'Needs the Telnyx call settings'
+            : 'Needs a Twilio phone number'
           : integ.anthropic.configured
             ? `${assistant.name} calls between ${hourLabel(assistant.callWindowStartHour)} and ${hourLabel(assistant.callWindowEndHour)}, their time`
             : 'Uses a simple script until you add an Anthropic key',
-      missing: integ.twilio.configured ? 'Calls need a Twilio phone number' : 'Calls are not connected yet',
+      missing: line.configured ? (line.provider === 'telnyx' ? 'Calls need the Telnyx call settings' : 'Calls need a Twilio phone number') : 'Calls are not connected yet',
       href: '/admin/integrations#twilio',
     },
   };
@@ -132,7 +136,7 @@ export function RemindersTab({ draft, update, errors }: TabProps) {
                 </Badge>
               ) : (
                 <ButtonLink variant="secondary" size="sm" to={channels[c].href} iconRight={<ChevronRight size={14} />}>
-                  {c === 'call' && integ.twilio.configured ? 'Add a number' : c === 'email' && gmail ? 'Fix this' : 'Connect'}
+                  {c === 'call' && line.configured ? (line.provider === 'telnyx' ? 'Finish setup' : 'Add a number') : c === 'email' && gmail ? 'Fix this' : 'Connect'}
                 </ButtonLink>
               )}
             </li>
@@ -228,7 +232,7 @@ export function RemindersTab({ draft, update, errors }: TabProps) {
             items={[
               { label: 'Email', icon: <Mail size={16} />, hint: channels.email.ready ? undefined : 'Not connected', onSelect: () => startNew('email') },
               { label: 'Text message', icon: <MessageSquareText size={16} />, hint: channels.sms.ready ? undefined : 'Not connected', onSelect: () => startNew('sms') },
-              { label: 'AI phone call', icon: <PhoneCall size={16} />, hint: channels.call.ready ? undefined : integ.twilio.configured ? 'Needs a number' : 'Not connected', onSelect: () => startNew('call') },
+              { label: 'AI phone call', icon: <PhoneCall size={16} />, hint: channels.call.ready ? undefined : line.configured ? (line.provider === 'telnyx' ? 'Needs setup' : 'Needs a number') : 'Not connected', onSelect: () => startNew('call') },
             ]}
           />
         </div>

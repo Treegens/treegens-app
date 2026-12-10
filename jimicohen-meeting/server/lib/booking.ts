@@ -89,7 +89,8 @@ import {
 import { checkSlot, computeSlots, pickRoundRobinHost, type HostAvailabilityInput, type SlotQuery, type SlotRejection } from './slots';
 import { firstName, joinNames, linkCheckText, renderTemplate } from './templates';
 import { DAY_MS, MINUTE_MS, formatInZone, isValidZone, type Interval } from './time';
-import { normalizePhone, twilioFeatures } from './twilio';
+import { phoneFeatures } from './phone';
+import { normalizePhone } from './twilio';
 import { FieldErrors, cleanLine, cleanText, isEmail, isHttpsUrl, isIsoInstant, isPlainObject, isZone } from './validate';
 
 // ───────────────────────── limits ─────────────────────────
@@ -482,7 +483,7 @@ function buildPublicSite(ctx: Ctx, p: LoadedSite, brand: Brand | null = null): P
 /** Everything the public site is built from, read in one go. */
 async function loadPublicSite(ctx: Ctx): Promise<LoadedSite> {
   const [site, open] = await Promise.all([getSite(ctx), siteIsOpen(ctx)]);
-  const [hosts, eventTypes, features, email] = await Promise.all([listHosts(ctx), listEventTypes(ctx), twilioFeatures(ctx), emailGoesOut(ctx, site)]);
+  const [hosts, eventTypes, features, email] = await Promise.all([listHosts(ctx), listEventTypes(ctx), phoneFeatures(ctx), emailGoesOut(ctx, site)]);
   return { site, hosts, eventTypes, features, email, open };
 }
 
@@ -1530,7 +1531,7 @@ export async function createBooking(ctx: Ctx, req: CreateBookingRequest, opts?: 
   if (upcomingForEmail(others, input.email, nowMs) >= MAX_UPCOMING_PER_EMAIL) throw tooManyUpcoming();
 
   // Everything the record needs is read before the time is taken, so nothing sits between the two writes below.
-  const features = await twilioFeatures(ctx).catch(() => ({ sms: false, calls: false }));
+  const features = await phoneFeatures(ctx).catch(() => ({ sms: false, calls: false }));
   const sms = input.wantsSms && features.sms;
   // A call is only agreed to on a meeting that has one: the form does not offer it otherwise.
   const call = input.wantsCall && features.calls && hasReminderCall(eventType);

@@ -1,5 +1,5 @@
 /**
- * In-process stand-ins for the outside world: Google (OAuth, Calendar, Gmail), Resend, Twilio,
+ * In-process stand-ins for the outside world: Google (OAuth, Calendar, Gmail), Resend, Twilio, Telnyx,
  * Anthropic and calendar feeds. The dev server passes `mockFetch` as ctx.fetch, so no test or
  * local run ever talks to a real provider.
  *
@@ -9,10 +9,10 @@
  *
  *   { id, at, service, kind, method, url, status, ok, ...details }
  *
- *   service  google | gmail | resend | twilio | anthropic | ics | stripe | unknown
+ *   service  google | gmail | resend | twilio | telnyx | anthropic | ics | stripe | unknown
  *   kind     token, userinfo, revoke, calendar_list, timezone, freebusy, calendar_insert,
  *            calendar_get, calendar_patch, calendar_delete, email, email_duplicate, sms, call,
- *            call_update, call_get, llm, ics_feed, unknown
+ *            call_update, call_get, user_profile, llm, ics_feed, unknown
  *   at       the dev clock when it is frozen, otherwise the clock handed to configureMocks
  *
  * Conventions a test can rely on:
@@ -29,7 +29,10 @@
  *     google-calendar-list, google-timezone, google-events-insert, google-events-get,
  *     google-events-patch, google-events-delete, google-events, google-calendar, gmail, google,
  *     resend, email, twilio-sms, sms, twilio-calls, twilio-call-update, call, twilio,
- *     anthropic, llm, ics.
+ *     telnyx-sms, telnyx-calls, telnyx-call-update, telnyx-profile, telnyx, anthropic, llm, ics.
+ *   - Telnyx: an API key's account id (GET /v2/user_profile, and the account_sid the TeXML call endpoints
+ *     want) is mockTelnyxAccountSid(key). A call is answered like the documented one (from, to, status), with
+ *     no call id: the id reaches us in the call's webhooks, as `sid` in GET /dev/calls.
  *   - Anything without a stand-in answers 501 and is recorded with kind "unknown".
  */
 import { createHash, randomBytes } from 'node:crypto';
@@ -42,6 +45,7 @@ import {
   DEV_ICS_ORIGIN,
   DEV_ICS_PREFIX,
   DEV_LLM_SCRIPT_KEY,
+  DEV_TELNYX_CALL_PREFIX,
   DEV_TWILIO_CALL_PREFIX,
   appendOutbox,
   devAccountKey,
@@ -299,6 +303,7 @@ function injectedError(plan: Plan, failService: string, spec: DevFailSpec): Outc
   const status = spec.status ?? 500;
   const message = spec.message ?? `Injected failure (dev/fail/${failService}).`;
   if (plan.service === 'twilio') return { status, json: twilioErrorBody(status, typeof spec.code === 'number' ? spec.code : 20500, message) };
+  if (plan.service === 'telnyx') return { status, json: telnyxErrorBody(spec.code !== undefined ? String(spec.code) : '10007', message) };
   if (plan.service === 'resend') return { status, json: { statusCode: status, name: typeof spec.code === 'string' ? spec.code : 'internal_server_error', message } };
   if (plan.service === 'anthropic') {
     const type = typeof spec.code === 'string' ? spec.code : status === 529 ? 'overloaded_error' : status === 429 ? 'rate_limit_error' : status === 401 ? 'authentication_error' : 'api_error';
@@ -327,6 +332,10 @@ function route(call: Call): Plan {
   if (host === 'api.resend.com' && method === 'POST' && path === '/emails') return planResend(call);
   if (host === 'api.twilio.com') {
     const plan = planTwilio(call);
+    if (plan) return plan;
+  }
+  if (host === 'api.telnyx.com') {
+    const plan = planTelnyx(call);
     if (plan) return plan;
   }
   if (host === 'api.anthropic.com' && method === 'POST' && path === '/v1/messages') return planAnthropic(call);
@@ -1364,6 +1373,190 @@ function twimlText(twiml: string): string {
 
 function xmlUnescape(text: string): string {
   return text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+}
+
+// ───────────────────────── Telnyx ─────────────────────────
+
+interface MockTelnyxCall {
+  sid: string;
+  accountSid: string;
+  applicationSid: string;
+  to: string;
+  from: string;
+  status: string;
+  /** our own call id, taken from the `c` parameter of the webhook URL */
+  callId: string | null;
+  url: string;
+  statusCallback: string | null;
+  asyncAmdStatusCallback: string | null;
+  machineDetection: string | null;
+  timeout: number | null;
+  timeLimit: number | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+  updates: { at: string | null; status?: string; texml?: string }[];
+  provider: 'telnyx';
+}
+
+/** The account id the mock gives an API key: a UUID made from the key, so each key has its own account. */
+export function mockTelnyxAccountSid(apiKey: string): string {
+  const h = createHash('sha256').update(`telnyx-account:${apiKey}`).digest('hex');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
+
+function telnyxErrorBody(code: string, title: string, detail?: string): Record<string, unknown> {
+  return { errors: [{ code, title, ...(detail ? { detail } : {}) }] };
+}
+
+function telnyxError(status: number, code: string, title: string, detail?: string): Outcome {
+  return { status, json: telnyxErrorBody(code, title, detail), entry: { error: code } };
+}
+
+function planTelnyx(call: Call): Plan | null {
+  const path = call.url.pathname;
+  const apiKey = /^Bearer\s+(\S+)$/i.exec(call.headers.get('authorization') ?? '')?.[1] ?? '';
+  const make = (kind: string, tags: string[], run: (mock: Mock) => Promise<Outcome>): Plan => ({
+    service: 'telnyx',
+    kind,
+    tags: [...tags, 'telnyx'],
+    run: async (mock) => (!apiKey || apiKey.startsWith('invalid') ? telnyxError(401, '10009', 'Authentication failed', 'The API key is not valid.') : run(mock)),
+  });
+  const json = (): Record<string, unknown> => {
+    try {
+      const parsed = JSON.parse(call.body || '{}');
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  };
+
+  if (call.method === 'POST' && path === '/v2/messages') {
+    return make('sms', ['telnyx-sms', 'sms'], async (mock) => {
+      const body = json();
+      const to = typeof body.to === 'string' ? body.to : '';
+      const from = typeof body.from === 'string' ? body.from : '';
+      const text = typeof body.text === 'string' ? body.text : '';
+      if (!E164.test(to)) return telnyxError(422, '40310', "Invalid 'to' address", "The 'to' address should be a single valid number.");
+      if (!E164.test(from)) return telnyxError(422, '40305', "Invalid 'from' address");
+      if (!text) return telnyxError(422, '40316', 'No content provided for message');
+      const id = randomUuid();
+      const profile = typeof body.messaging_profile_id === 'string' ? body.messaging_profile_id : null;
+      const webhookUrl = typeof body.webhook_url === 'string' ? body.webhook_url : null;
+      return {
+        status: 200,
+        json: {
+          data: {
+            record_type: 'message',
+            direction: 'outbound',
+            id,
+            type: 'SMS',
+            messaging_profile_id: profile,
+            from: { phone_number: from },
+            to: [{ phone_number: to, status: 'queued' }],
+            text,
+            webhook_url: webhookUrl,
+            parts: Math.max(1, Math.ceil(text.length / 153)),
+            received_at: mock.at,
+            errors: [],
+          },
+        },
+        entry: { sid: id, to, from, body: text, text, messagingProfileId: profile, statusCallback: webhookUrl },
+      };
+    });
+  }
+
+  if (call.method === 'GET' && path === '/v2/user_profile') {
+    return make('user_profile', ['telnyx-profile'], async () => ({
+      status: 200,
+      json: { data: { record_type: 'user_profile', id: '12345', user_id: mockTelnyxAccountSid(apiKey), first_name: 'Mock', last_name: 'Telnyx' } },
+    }));
+  }
+
+  const m = /^\/v2\/texml\/Accounts\/([^/]+)\/Calls(?:\/([^/]+))?$/.exec(path);
+  if (!m || call.method !== 'POST') return null;
+  const accountSid = decodeSegment(m[1]);
+  const callSid = m[2] ? decodeSegment(m[2]) : '';
+  // The account in the path must be the key's own (Telnyx answers 404 otherwise).
+  const ownAccount = (): Outcome | null => (accountSid === mockTelnyxAccountSid(apiKey) ? null : telnyxError(404, '10005', 'Resource not found', 'The account does not belong to this API key.'));
+
+  if (!callSid) {
+    return make('call', ['telnyx-calls', 'call'], async (mock) => {
+      const wrong = ownAccount();
+      if (wrong) return wrong;
+      const body = json();
+      const str = (name: string): string => (typeof body[name] === 'string' ? (body[name] as string) : '');
+      const num = (name: string): number | null => (typeof body[name] === 'number' && Number.isFinite(body[name]) ? (body[name] as number) : null);
+      const to = str('To');
+      const from = str('From');
+      const url = str('Url');
+      if (!/^\d{6,30}$/.test(str('ApplicationSid'))) return telnyxError(422, '10015', 'Bad Request', 'ApplicationSid is required.');
+      if (!E164.test(to)) return telnyxError(422, '10016', 'Phone number must be in +E.164 format', "The 'To' parameter must be in +E.164 format.");
+      if (!E164.test(from)) return telnyxError(422, '10016', 'Phone number must be in +E.164 format', "The 'From' parameter must be in +E.164 format.");
+      if (!/^https?:\/\//i.test(url)) return telnyxError(422, '10015', 'Bad Request', 'Url is required.');
+      let callId: string | null = null;
+      try {
+        callId = new URL(url).searchParams.get('c');
+      } catch {
+        callId = null;
+      }
+      const id = hex(20);
+      const placed: MockTelnyxCall = {
+        sid: `v3:${id}`,
+        accountSid,
+        applicationSid: str('ApplicationSid'),
+        to,
+        from,
+        status: 'queued',
+        callId,
+        url,
+        statusCallback: str('StatusCallback') || null,
+        asyncAmdStatusCallback: str('AsyncAmdStatusCallback') || null,
+        machineDetection: str('MachineDetection') || null,
+        timeout: num('Timeout'),
+        timeLimit: num('TimeLimit'),
+        createdAt: mock.at,
+        updatedAt: mock.at,
+        updates: [],
+        provider: 'telnyx',
+      };
+      await mock.kv.setJSON(`${DEV_TELNYX_CALL_PREFIX}${id}`, placed);
+      // The documented answer: from, to and status.
+      return {
+        status: 200,
+        json: { from, to, status: 'accepted' },
+        entry: { sid: placed.sid, to, from, callId, webhookUrl: url, statusCallback: placed.statusCallback, amdCallback: placed.asyncAmdStatusCallback, machineDetection: placed.machineDetection },
+      };
+    });
+  }
+
+  return make('call_update', ['telnyx-call-update', 'telnyx-calls'], async (mock) => {
+    const wrong = ownAccount();
+    if (wrong) return wrong;
+    const id = /^v3:([0-9a-f]+)$/.exec(callSid)?.[1];
+    const key = id ? `${DEV_TELNYX_CALL_PREFIX}${id}` : '';
+    const placed = key ? await mock.kv.getJSON<MockTelnyxCall>(key) : null;
+    if (!placed || placed.accountSid !== accountSid) return telnyxError(404, '10005', 'Resource not found');
+    const form = new URLSearchParams(call.body);
+    const status = form.get('Status') ?? undefined;
+    const texml = form.get('Texml') ?? undefined;
+    const next: MockTelnyxCall = {
+      ...placed,
+      status: status ?? placed.status,
+      updatedAt: mock.at,
+      updates: [...placed.updates, { at: mock.at, ...(status ? { status } : {}), ...(texml ? { texml } : {}) }],
+    };
+    await mock.kv.setJSON(key, next);
+    return {
+      status: 200,
+      json: { account_sid: accountSid, sid: callSid, status: next.status, to: placed.to, from: placed.from },
+      entry: { sid: callSid, to: placed.to, callId: placed.callId, ...(status ? { callStatus: status } : {}), ...(texml ? { texml, text: twimlText(texml) } : {}) },
+    };
+  });
+}
+
+function randomUuid(): string {
+  const h = randomBytes(16).toString('hex');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`;
 }
 
 // ───────────────────────── Anthropic ─────────────────────────

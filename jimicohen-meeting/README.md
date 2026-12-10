@@ -55,6 +55,7 @@ when that is set, and otherwise Netlify's own `URL` for the site, which is the s
 | `PUBLIC_BASE_URL` | yes | `https://jimicohen.com/meeting`. Every link in emails and texts is built from it. |
 | `EMBED_BASE_URL` | no | `https://jimicohen-meeting.netlify.app/meeting`. Used for embed snippets. Without it, Netlify's `URL` for the site is used, which is the same address. |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`, `ANTHROPIC_API_KEY`, `RESEND_API_KEY` | no | Optional. Provider keys are normally pasted in the dashboard under Integrations, where they are stored encrypted. A value set here wins over the dashboard. |
+| `TELNYX_API_KEY`, `TELNYX_APPLICATION_ID`, `TELNYX_FROM_NUMBER`, `TELNYX_PUBLIC_KEY`, `TELNYX_MESSAGING_PROFILE_ID`, `TELNYX_ACCOUNT_SID` | no | Optional, the same way: Telnyx's details (see "Texts and reminder calls through Telnyx" below). A value set here wins over the dashboard. Which service is in use (Twilio or Telnyx) is chosen under Integrations only. Like Twilio's, these are Jimi's account's alone and never lent to another account. |
 | `ANTHROPIC_API_KEY` (note) | | Netlify's AI Gateway fills `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL` and `OPENAI_API_KEY` with its own values in every function unless the site sets them (measured on this site: a 366 character value equal to `NETLIFY_AI_GATEWAY_KEY`). The app only takes `ANTHROPIC_API_KEY` from the environment when it is a real Anthropic key (it starts with `sk-ant-`) and is not the gateway's value. Otherwise the key saved under Integrations is used, and the voice assistant always talks to `api.anthropic.com` directly. |
 | `MEETING_CLIENT_IP_HEADER` | no | Only when the app is reached through a proxy other than Netlify's: the header that carries the visitor's address. |
 
@@ -153,16 +154,57 @@ All of this is done in the dashboard under **Integrations**, which has step-by-s
   Calendar"; the scheduled function moves every host still in that mode back to the device once (marker
   `migrations/zone-follows-device-v1`). Their zone stays as it was until their next visit reports the device's zone.
   People who book always see times in their own zone.
-- **Texts and reminder calls**: a paid Twilio account (a trial account only calls and texts numbers you verified, and
+- **Texts and reminder calls**: connect a phone line (Twilio or Telnyx). The card "Texts and reminder calls" under
+  Integrations has a switch for the service in use: only one is used at a time, and the other keeps its saved details,
+  so switching back needs nothing typed again. Each has its own test text and test call. Twilio: a paid Twilio
+  account (a trial account only calls and texts numbers you verified, and
   plays a trial message first). Fill in the Trust Hub business profile, then buy one number that does both voice and
   SMS. Toll-free has the lower fixed cost: its verification for texting US numbers is free and takes about 3 to 5
   business days. A local number is $1.15 a month plus A2P 10DLC registration. Paste the Account SID, Auth Token and
   number under Integrations. For replies by text, set the number's incoming message webhook to
   `https://jimicohen.com/meeting/api/twilio/sms` (POST). In Twilio's Voice Geo Permissions, switch on only the
   countries you mean to call: a minute to Kenya costs about $0.39, to Ethiopia about $0.49.
+- **Texts and reminder calls through Telnyx** (for example the Telnyx account CallGROW uses). In the Telnyx portal:
+  1. **API key**: Account, API Keys, create one for this site.
+  2. **Number**: one that does both voice and SMS. Texting US numbers needs A2P 10DLC registration (local number) or
+     toll-free verification, as with Twilio.
+  3. **Messaging Profile**: Messaging, create a profile, set its inbound webhook to
+     `https://jimicohen.com/meeting/api/telnyx/sms` (the default opt-out handling can stay on: Telnyx then answers
+     STOP, START and HELP itself, and the app keeps its own list too), and assign the number to it. Each text the app
+     sends names its own delivery report address (`https://jimicohen.com/meeting/api/telnyx/sms/status`), so nothing
+     else is needed for delivery reports.
+  4. **Outbound Voice Profile**: Voice, Outbound Voice Profiles, one that allows the countries you call (as with
+     Twilio's Geo Permissions, allow only those).
+  5. **TeXML Application**: Voice, Programmable Voice, TeXML Applications, create one with:
+     - Voice method **POST**, Webhook URL `https://jimicohen.com/meeting/api/telnyx/voice/inbound`
+     - Status callback `https://jimicohen.com/meeting/api/telnyx/voice/status`, method POST
+     - Outbound: the Outbound Voice Profile from step 4
+     Then assign the number to this application (Numbers, the number, Voice: this TeXML Application).
+  6. **Public key**: Keys and Credentials, Public Key (44 characters ending in `=`). It is not a secret; it proves
+     that a webhook really comes from Telnyx.
+  7. Under Integrations, choose **Telnyx** on the switch, paste the API key, the number, the TeXML Application ID and
+     the public key, and the Messaging Profile ID if texts should go out with it. The Account ID can stay empty: it is
+     looked up from the API key (`GET /v2/user_profile`). Then send a test text and a test call.
+
+  Another account uses the same paths with its name: `https://treely.si/meeting/api/a/<name>/telnyx/voice/inbound`,
+  `.../a/<name>/telnyx/voice/status` and `.../a/<name>/telnyx/sms` (the card shows the exact addresses). Every
+  Telnyx webhook is checked against the account's public key (Ed25519 over the timestamp and the body, at most 5
+  minutes old) and refused with 403 otherwise. Telnyx's signature does not cover the address, so the app also checks
+  that a text or call names the account's own number, and that a call's webhooks name that call: one Telnyx account
+  can serve several of ours without one ever acting for another.
+
+  What differs from Twilio, all inside `server/lib/callLine.ts` and `server/lib/telnyx.ts` (the conversation in
+  `voice.ts` is the same code for both): calls are placed with `POST /v2/texml/Accounts/{account_id}/Calls`; a live
+  call is hung up or switched to the voicemail with `POST /v2/texml/Accounts/{account_id}/Calls/{call_id}`; `<Gather>`
+  carries no `method` or `actionOnEmptyResult` (Telnyx uses the application's method, so it must be POST) and waits
+  2 seconds after speech instead of "auto"; the default voice (Polly Joanna, Neural) and the other Polly Neural voices
+  are spoken by the same name; Telnyx has no Google voices, so a Google voice is spoken as Polly Joanna, Neural, and a
+  Polly "Generative" voice as the same voice, Neural. Replies to texts go out as new
+  messages, because Telnyx's messaging webhooks take no reply. Someone who calls the Telnyx number hears that it only
+  places automated reminders and the callback number, and the call ends.
 - **Callback number** (Settings, AI assistant): every reminder call names who it is for in its first sentence and
   ends with "To reach Jimi, call ...", the voicemail too, as the US rules for artificial voice calls require
-  (47 CFR 64.1200(b)). It cannot be the Twilio number. Without one no reminder call is placed, and Home and
+  (47 CFR 64.1200(b)). It cannot be the number placing the calls (Twilio's or Telnyx's). Without one no reminder call is placed, and Home and
   Integrations say so; texts and emails carry on. Eco Champions calls give the same number.
 - **Voice assistant**: an Anthropic API key. The default model is Claude Haiku 5.5 with thinking off: the quickest
   replies and the lowest cost. Claude Sonnet 5.5 words things more naturally and is a little slower and pricier;
@@ -229,7 +271,7 @@ Treegens himself, in batches; the app only counts them (see "Trees" below).
 | The registry | `server/lib/accounts.ts`. In the root of the store: `accounts/<id>`, `slugs/<name>` and `emails/<sha256 of the lower case email>` point at an account, `platform/settings` (the free code, sign-ups on or off), `platform/secrets` (the Stripe keys, sealed), `stripe-customers/<id>` and `stripe-events/<id>`. |
 | An account's own data | Everything under `t/<id>/` (`site`, `hosts`, `bookings/...`, exactly the keys of one site). The existing modules run unchanged per account through `prefixKV` (`server/lib/store.ts`), which can only ever name keys under that prefix. |
 | Jimi's account | The default account: id `default`, name `jimi`, its data where it always was, unprefixed. Nothing moved. Its view of the store (`guardKV`) cannot read, write or list the registry or anyone's `t/` keys. |
-| Which account a request is for | `server/api.ts`. The app sends `X-Meeting-Account: <name>` with every API call from an account's pages. No header means Jimi's account (jimicohen.com/meeting, /meet, /pod). Addresses that cannot carry a header (images, the calendar file, the CSV export, Google's connect page, Twilio's webhooks) name the account in the path: `/meeting/api/a/<name>/...`. Twilio's webhooks never go by a header, Google's callback goes by its signed state (it starts with `<name>~`), Stripe's events by Stripe's own data. An unknown name answers 404. |
+| Which account a request is for | `server/api.ts`. The app sends `X-Meeting-Account: <name>` with every API call from an account's pages. No header means Jimi's account (jimicohen.com/meeting, /meet, /pod). Addresses that cannot carry a header (images, the calendar file, the CSV export, Google's connect page, Twilio's and Telnyx's webhooks) name the account in the path: `/meeting/api/a/<name>/...`. Twilio's and Telnyx's webhooks never go by a header, Google's callback goes by its signed state (it starts with `<name>~`), Stripe's events by Stripe's own data. An unknown name answers 404. |
 | Per account | Links in emails, texts and invitations are built from `https://treely.si/<name>`. Keys for signing and sealing are derived per account (`server/lib/crypto.ts`), so a session, a manage link or a sealed key of one account is worthless for another. Each account has its own session cookie (`mtg_session_<id>`), so one browser can be signed in to several. |
 | The front end | One app. `/` is the platform's front page (`src/platform/`: the deal, the reminder call, the price; no counter), `/signup`, `/signup/verify`, `/login`, and `/<name>/...` an account's pages, dashboard (`/<name>/admin`) and co-host links. `src/lib/mount.ts` reads which one from the address. The app's files stay under `/meeting/`. |
 | Netlify | The last rule of `netlify.toml` serves the app's page for any other address (not forced, so files, the short pages and the API win), and `https://treely.si/` gets the front page. The alias rules for `/jimi` and `/ecochampions` stay in the generated `_redirects`. Pages outside `/meeting` get the same Content Security Policy from a meta tag in `index.html`; an account's dashboard refuses to show inside a frame itself. |
@@ -272,7 +314,7 @@ right under "Manage billing", never with a second Checkout.
 name as the sender name and their email as the reply-to, unless the account connects its own Gmail. Only an account
 that has proven its email, is approved and is not switched off borrows Jimi's Resend and Google app; the dashboard's test email
 then goes only to the address the account signed up with. The accounts also
-use Jimi's Google app (one OAuth client for everyone). Twilio and Anthropic keys are each account's own: the
+use Jimi's Google app (one OAuth client for everyone). Twilio, Telnyx and Anthropic keys are each account's own: the
 environment's keys are never lent to an account.
 
 ### Trees
@@ -306,7 +348,7 @@ before, a text 15 minutes before, and **the AI assistant's call 5 minutes before
 minutes before the start and is placed by the first scheduled run after that, so the phone rings between 5 and 3
 minutes before; a job that comes up once the meeting has begun is dropped. It only rings for a guest who gave a number
 and agreed to the call, inside calling hours on the guest's clock (outside them it moves to when they open, or to the
-last calling hour before), and only when the account has its own Twilio number and a callback number.
+last calling hour before), and only when the account has connected a phone line (Twilio or Telnyx) and has a callback number.
 
 ### The Platform page
 
@@ -368,7 +410,7 @@ npm test              # unit tests (vitest)
 npm run test:e2e      # browser tests against the local server (needs Playwright with Chromium)
 ```
 
-The local server uses in-process stand-ins for Google, Twilio, Resend and Anthropic and records everything they
+The local server uses in-process stand-ins for Google, Twilio, Telnyx, Resend and Anthropic and records everything they
 would have sent. The first-run setup code locally is `dev-setup-code`.
 
 ## Deploying

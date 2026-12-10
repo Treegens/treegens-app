@@ -525,6 +525,11 @@ export interface TelnyxSecrets {
   messagingProfileId?: string;
   /** optional: the Telnyx account id (a UUID). Looked up from the API key when it is not given. */
   accountSid?: string;
+  /**
+   * Texts through Telnyx go out only when this is on (off until the number's 10DLC registration is approved).
+   * Calls do not depend on it.
+   */
+  smsEnabled?: boolean;
 }
 
 export interface Secrets {
@@ -865,6 +870,8 @@ export interface IntegrationsStatus {
     publicKey?: string;
     messagingProfileId?: string;
     accountSid?: string;
+    /** texts through Telnyx are switched on (they stay off until 10DLC approval) */
+    smsEnabled?: boolean;
   };
   anthropic: { configured: boolean; model: string };
   email: {
@@ -886,7 +893,7 @@ export interface IntegrationsStatus {
   environment?: {
     google: { clientId: boolean; clientSecret: boolean };
     twilio: { accountSid: boolean; authToken: boolean; fromNumber: boolean };
-    telnyx?: { apiKey: boolean; applicationId: boolean; fromNumber: boolean; publicKey: boolean; messagingProfileId: boolean; accountSid: boolean };
+    telnyx?: { apiKey: boolean; applicationId: boolean; fromNumber: boolean; publicKey: boolean; messagingProfileId: boolean; smsEnabled: boolean };
     anthropic: { apiKey: boolean };
     resend: { apiKey: boolean };
   };
@@ -896,7 +903,7 @@ export interface IntegrationsStatus {
 export interface IntegrationsUpdate {
   google?: { clientId?: string; clientSecret?: string };
   twilio?: { accountSid?: string; authToken?: string; fromNumber?: string; messagingServiceSid?: string };
-  telnyx?: { apiKey?: string; applicationId?: string; fromNumber?: string; publicKey?: string; messagingProfileId?: string; accountSid?: string };
+  telnyx?: { apiKey?: string; applicationId?: string; fromNumber?: string; publicKey?: string; messagingProfileId?: string; accountSid?: string; smsEnabled?: boolean };
   /** switches the phone service in use */
   phone?: { provider?: PhoneProvider };
   anthropic?: { apiKey?: string };

@@ -13,9 +13,12 @@ import { sha256Hex, signPayload } from '../../server/lib/crypto';
 import type { Ctx, Env } from '../../server/lib/ctx';
 import { buildGoogleAuthUrl, stateAccountSlug } from '../../server/lib/google';
 import { createMockFetch } from '../../server/lib/mocks';
-import { getSite, listJobs, putJob, updateHost, updateSite } from '../../server/lib/repo';
+import { getBooking, getCall, getSite, listJobs, putJob, saveSecrets, updateHost, updateSite } from '../../server/lib/repo';
 import { memoryKV } from '../../server/lib/store';
 import { publicRequestUrls } from '../../server/lib/twilio';
+import { createBooking } from '../../server/lib/booking';
+import { startReminderCall } from '../../server/lib/voice';
+import { inboundText, telnyxEvent, telnyxForm, telnyxKeyPair } from '../helpers/telnyx';
 import { readOutbox } from '../../server/routes/dev';
 import { apiRequest, makeTestCtx, type TestCtx } from '../helpers/ctx';
 import { setMain } from '../helpers/google';
@@ -403,6 +406,56 @@ describe('two accounts never see each other', () => {
     expect(publicRequestUrls(tenant, new Request('https://internal.netlify/meeting/api/twilio/sms', { method: 'POST' }))).toEqual([]);
     const sms = await handle(new Request('https://treely.si/meeting/api/a/ada/twilio/sms', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', 'x-twilio-signature': 'wrong' }, body: 'From=%2B15550001111&Body=YES' }), ctx);
     expect(sms.status).toBe(403);
+  });
+
+  it('Telnyx: webhooks go by their address alone, are proven with that account\'s own key, and never reach another account', async () => {
+    const { ctx, A, B } = await two();
+    const url = (p: string) => new URL(`https://treely.si${p}`);
+    const withHeader = (p: string) => new Request(url(p), { method: 'POST', headers: { 'x-meeting-account': 'bob' } });
+    expect(requestAccount(withHeader('/meeting/api/a/ada/telnyx/sms'), url('/meeting/api/a/ada/telnyx/sms'))).toMatchObject({ slug: 'ada', via: 'path', path: '/meeting/api/telnyx/sms' });
+    expect(requestAccount(withHeader('/meeting/api/telnyx/voice/inbound'), url('/meeting/api/telnyx/voice/inbound'))).toMatchObject({ slug: null, via: 'none' });
+
+    // Ada and Bob each connect Telnyx. Here they even share one Telnyx account (one signing key), as Jimi's
+    // products could: the numbers still keep them apart, and a key of their own keeps them apart further.
+    const shared = telnyxKeyPair();
+    const ada = await accountCtx(ctx, A);
+    const bob = await accountCtx(ctx, B);
+    const telnyx = (fromNumber: string, publicKey: string) => ({ apiKey: 'KEYsharedTelnyxKeyForTwoAccounts01', applicationId: '1293384261075731499', fromNumber, publicKey });
+    await saveSecrets(ada, { telnyx: telnyx('+13125550101', shared.publicKey), phone: { provider: 'telnyx' } });
+    await saveSecrets(bob, { telnyx: telnyx('+13125550202', shared.publicKey), phone: { provider: 'telnyx' } });
+    await updateSite(ada, (site) => ({ ...site, assistant: { ...site.assistant, callbackNumber: '+12125550100' } }));
+    const { booking } = await createBooking(ada, { slug: 'intro', start: WED_14, durationMin: 15, name: 'Grace Hopper', email: 'grace@example.com', phone: '+14155552671', consent: { sms: true, call: true }, timezone: 'UTC', elapsedMs: 5200 });
+    await ctx.settle();
+    const at = ctx.now();
+    const post = (slug: string, req: (base: string) => Request) => handle(req(`https://treely.si/meeting/api/a/${slug}`), ctx);
+
+    // Ada's guest texts C to Ada's number, and the webhook is posted to Bob's address: nothing happens anywhere.
+    const text = inboundText('+14155552671', '+13125550101', 'C');
+    expect((await post('bob', (base) => telnyxEvent('/telnyx/sms', text, shared, at, { base }))).status).toBe(204);
+    await ctx.settle();
+    expect((await getBooking(ada, booking.id))!.attendance).toEqual({});
+
+    // A reminder call of Ada's: its webhooks at Bob's address find no call there, and Ada's call is untouched.
+    expect(await startReminderCall(ada, { booking: (await getBooking(ada, booking.id))!, purpose: 'reminder' })).toMatchObject({ ok: true, provider: 'mock' });
+    const call = (await ada.kv.list('calls/')).map((k) => k.slice('calls/'.length))[0];
+    const turn = await post('bob', (base) => telnyxForm(`/telnyx/voice/turn?c=${call}`, { CallSid: 'v3:abcdef0123456789', Digits: '1', To: '+14155552671' }, shared, at, { base }));
+    expect(await turn.text()).toMatch(/<Response><Hangup\/><\/Response>$/);
+    expect(await getCall(ada, call)).toMatchObject({ status: 'queued', turns: [] });
+    expect((await getBooking(ada, booking.id))!.attendance).toEqual({});
+
+    // With a key of its own, Bob's address refuses anything signed with Ada's.
+    const own = telnyxKeyPair();
+    await saveSecrets(bob, { telnyx: telnyx('+13125550202', own.publicKey), phone: { provider: 'telnyx' } });
+    expect((await post('bob', (base) => telnyxEvent('/telnyx/sms', inboundText('+14155552671', '+13125550202', 'C'), shared, at, { base }))).status).toBe(403);
+    expect((await post('bob', (base) => telnyxForm('/telnyx/voice/inbound', { To: '+13125550202' }, shared, at, { base }))).status).toBe(403);
+    expect((await post('bob', (base) => telnyxEvent('/telnyx/sms', inboundText('+14155552671', '+13125550202', 'C'), own, at, { base }))).status).toBe(204);
+
+    // At Ada's own address, Ada's text does what it should.
+    expect((await post('ada', (base) => telnyxEvent('/telnyx/sms', text, shared, at, { base }))).status).toBe(204);
+    await ctx.settle();
+    expect((await getBooking(ada, booking.id))!.attendance).toMatchObject({ confirmedVia: 'sms' });
+    // Jimi's own address is not Ada's either.
+    expect((await handle(telnyxEvent('/telnyx/sms', text, shared, at, { base: 'https://jimicohen.com/meeting/api' }), ctx)).status).toBe(403);
   });
 
   it("the default account's data and Jimi's session stay apart from every other account", async () => {

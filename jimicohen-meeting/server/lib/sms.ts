@@ -13,9 +13,9 @@ import { confirmAttendance, manageToken } from './booking';
 import { apiBaseUrl, type Ctx } from './ctx';
 import { HttpError, readForm } from './http';
 import { enqueueJob } from './jobs';
-import { claim, getBooking, getBookingIndex, isStorageId, releaseClaim, updateBooking } from './repo';
+import { claim, getBooking, getBookingIndex, getSite, isStorageId, releaseClaim, updateBooking } from './repo';
 import { phoneProvider } from './phone';
-import { getTelnyxAccount, readWebhookBody, TelnyxError, telnyxRequest, verifyTelnyxRequest, type TelnyxAccount } from './telnyx';
+import { getTelnyxAccount, readWebhookBody, telnyxDestinationProblem, TelnyxError, telnyxRequest, verifyTelnyxRequest, type TelnyxAccount } from './telnyx';
 import { formatInZone } from './time';
 import {
   blockNumber,
@@ -152,9 +152,12 @@ async function sendTelnyxSms(ctx: Ctx, p: { to: string; body: string; bookingId?
     const to = normalizePhone(p.to);
     if (!to) return { ok: false, provider: 'none', skipped: 'invalid_phone' };
     if (isRestrictedNumber(to)) return { ok: false, provider: 'none', skipped: 'unsupported_number' };
+    if (telnyxDestinationProblem(to)) return { ok: false, provider: 'none', skipped: 'outside_us_canada' };
     const body = cleanBody(p.body);
     if (!body) return { ok: false, provider: 'none', skipped: 'empty_message' };
     if (await isNumberBlocked(ctx, to, 'sms')) return { ok: false, provider: 'none', skipped: 'recipient_opted_out' };
+    // Off until the number's 10DLC registration is approved: the text ends quietly, as a skip.
+    if (!account.smsEnabled) return { ok: false, provider: 'none', skipped: 'sms_switched_off' };
 
     const message: Record<string, unknown> = { from: account.fromNumber, to, text: body };
     if (account.messagingProfileId) message.messaging_profile_id = account.messagingProfileId;
@@ -458,7 +461,7 @@ export async function handleSmsStatus(ctx: Ctx, req: Request): Promise<Response>
  * "C", "YES" or "CONFIRM" confirms the sender's next meeting, anything else gets the link to manage it. Null
  * means: stay silent (a stop word, a word the carrier answers itself, or the reply allowance is used up).
  */
-export async function replyToText(ctx: Ctx, from: string, text: string): Promise<string | null> {
+export async function replyToText(ctx: Ctx, from: string, text: string, opts: { answerKeywords?: boolean } = {}): Promise<string | null> {
   const word = keyword(text);
   const bookingPage = ctx.env.publicBaseUrl.replace(/\/+$/, '');
   try {
@@ -486,7 +489,11 @@ export async function replyToText(ctx: Ctx, from: string, text: string): Promise
     // call never to ring again is not phoned again because they confirmed a meeting by text.
     if (OPT_IN_WORDS.has(word)) await unblockNumber(ctx, from, ['sms', 'call']);
     else if (word === 'yes') await unblockNumber(ctx, from, ['sms']);
-    if (CARRIER_HANDLED_WORDS.has(word)) return null;
+    if (CARRIER_HANDLED_WORDS.has(word)) {
+      // Twilio's carriers answer these themselves. On Telnyx the app answers, unless Telnyx already did.
+      if (!opts.answerKeywords || !(await mayReply(ctx, from, true))) return null;
+      return word === 'help' || word === 'info' ? helpReply(ctx) : TELNYX_START_REPLY;
+    }
 
     const next = bookings[0];
     if (!(await mayReply(ctx, from, !!next))) return null;
@@ -510,6 +517,15 @@ export async function replyToText(ctx: Ctx, from: string, text: string): Promise
     return `Sorry, something went wrong on our side. You can manage your booking from the link in your confirmation email, or book here: ${bookingPage}`;
   }
 }
+
+/** HELP: who texts, why, and how to stop. */
+async function helpReply(ctx: Ctx): Promise<string> {
+  const site = await getSite(ctx);
+  const name = plain(site.profile?.name, 60);
+  return `Treely: appointment reminder texts for meetings booked${name ? ` with ${name}` : ''}. Msg & data rates may apply. Reply STOP to opt out.`;
+}
+
+const TELNYX_START_REPLY = 'Treely: you will get appointment reminder texts again. Msg & data rates may apply. Reply HELP for help, STOP to opt out.';
 
 /**
  * Twilio's webhook for a text sent to our number. Always answers with TwiML: the reply in a <Message>, or
@@ -594,7 +610,10 @@ async function telnyxInboundText(ctx: Ctx, event: { id: string; payload: any }):
   // Telnyx delivers again when an answer is lost: each message is answered once.
   const id = typeof payload?.id === 'string' && TELNYX_MESSAGE_ID.test(payload.id) ? payload.id : TELNYX_MESSAGE_ID.test(event.id) ? event.id : '';
   if (id && !(await claim(ctx, `telnyx-sms-in-${id}`))) return noContent();
-  const reply = await replyToText(ctx, from, typeof payload?.text === 'string' ? payload.text : '');
+  // Telnyx marks a text it answered itself (its opt-in, opt-out and help keywords on the Messaging Profile):
+  // the app then records what it means but does not answer a second time.
+  const answeredByTelnyx = typeof payload?.autoresponse_type === 'string' && payload.autoresponse_type !== '';
+  const reply = await replyToText(ctx, from, typeof payload?.text === 'string' ? payload.text : '', { answerKeywords: !answeredByTelnyx });
   if (reply !== null) {
     ctx.waitUntil(
       sendSms(ctx, { to: from, body: reply, kind: 'reply' }).then((result) => {
