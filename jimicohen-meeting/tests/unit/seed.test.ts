@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { ALL_DAY_HOURS, DEFAULT_ASSISTANT, WEEKDAY_HOURS, defaultOwnerHost, defaultSchedule, defaultSite, newEventType, starterEventTypes } from '../../shared/defaults';
-import type { EventType, Host, SiteSettings, WeeklyHours } from '../../shared/types';
+import type { EventType, Host, ReminderRule, SiteSettings, WeeklyHours } from '../../shared/types';
 import type { KV } from '../../server/lib/ctx';
 import * as repo from '../../server/lib/repo';
 import {
   MODEL_MOVE_MARKER,
   MOVE_MARKER,
   OLD_DEFAULT_MODEL,
+  TEXT_TIMES_MARKER,
   POD_DESCRIPTION,
   ZONE_MOVE_MARKER,
   planShortLinks,
@@ -14,6 +15,7 @@ import {
   runOpenHoursMove,
   runOwnerAllDayMove,
   runShortLinkMove,
+  runTelnyxTextTimesMove,
   runZoneFollowsDeviceMove,
 } from '../../server/lib/seed';
 import { handle } from '../../server/api';
@@ -77,7 +79,7 @@ describe('planShortLinks', () => {
       googleInvite: true,
     });
     // A meeting type made now starts with the call 5 minutes before (shared/defaults.ts).
-    expect(pod.reminders.map((r) => r.id)).toEqual(['rem_email_24h', 'rem_email_1h', 'rem_sms_15m', 'rem_call_5m']);
+    expect(pod.reminders.map((r) => r.id)).toEqual(['rem_email_24h', 'rem_email_1h', 'rem_sms_24h', 'rem_sms_1h', 'rem_call_5m']);
     expect(plan.list.find((e) => e.id === 'evt_intro')).toEqual(before.find((e) => e.id === 'evt_intro'));
     expect(plan.report).toEqual({ meet: { eventTypeId: 'evt_meeting', renamed: true }, pod: { eventTypeId: 'evt_eco_champions', created: true, branded: true } });
     expect(JSON.stringify(plan.list)).not.toMatch(/[–—]/);
@@ -471,5 +473,83 @@ describe('runZoneFollowsDeviceMove (every zone follows the device again, once)',
     expect(await ian.json()).toMatchObject({ timezone: 'America/Chicago', timezoneChanged: true });
     // A fixed zone stays fixed whatever device reports.
     expect(await zones(ctx)).toMatchObject({ [ownerId]: ['device', 'Africa/Nairobi'], host_ian: ['device', 'America/Chicago'], host_sam: ['fixed', 'Asia/Dubai'] });
+  });
+});
+
+describe('runTelnyxTextTimesMove (texts a day and an hour before, once)', () => {
+  const rule = (id: string, channel: ReminderRule['channel'], offsetMinutes: number, over: Partial<ReminderRule> = {}): ReminderRule => ({
+    id,
+    enabled: true,
+    channel,
+    audience: 'invitee',
+    trigger: 'before_start',
+    offsetMinutes,
+    ...over,
+  });
+  const OLD = [rule('rem_email_24h', 'email', 1440), rule('rem_email_1h', 'email', 60), rule('rem_sms_15m', 'sms', 15), rule('rem_call_5m', 'call', 5)];
+
+  async function meetings() {
+    const ctx = makeTestCtx({ kv: memoryKV() });
+    const add = (id: string, reminders: ReminderRule[]) => repo.saveEventType(ctx, newEventType(TEST_NOW, { id, slug: id.slice(4), title: id, reminders }));
+    await add('evt_old', OLD);
+    await add('evt_off', OLD.map((r) => (r.channel === 'sms' ? { ...r, enabled: false } : r)));
+    await add('evt_host', [...OLD, rule('h_sms', 'sms', 10, { audience: 'host' })]);
+    await add('evt_custom', [rule('r1', 'email', 60), rule('r2', 'sms', 30)]);
+    await add('evt_two', [rule('r1', 'sms', 15), rule('r2', 'sms', 60)]);
+    await add('evt_after', [rule('r1', 'sms', 15, { trigger: 'after_end' })]);
+    await add('evt_none', [rule('r1', 'email', 60)]);
+    // An id the new rules would take is already used by another rule.
+    await add('evt_clash', [rule('rem_sms_1h', 'email', 30), rule('x', 'sms', 15)]);
+    return ctx;
+  }
+  const rules = async (ctx: ReturnType<typeof makeTestCtx>, id: string) => (await repo.getEventType(ctx, id))!.reminders;
+  const texts = (list: ReminderRule[]) => list.filter((r) => r.channel === 'sms').map((r) => `${r.id}:${r.audience}:${r.offsetMinutes}:${r.enabled ? 'on' : 'off'}`);
+
+  it('replaces exactly the old single 15-minute text with texts 24 hours and 1 hour before, and leaves every other set alone', async () => {
+    const ctx = await meetings();
+    const before = Object.fromEntries(await Promise.all(['evt_custom', 'evt_two', 'evt_after', 'evt_none'].map(async (id) => [id, await rules(ctx, id)])));
+    expect(await runTelnyxTextTimesMove(ctx)).toEqual({ eventTypes: 4 });
+    // In the old text's place, so the emails and the call keep their order around it.
+    expect((await rules(ctx, 'evt_old')).map((r) => r.id)).toEqual(['rem_email_24h', 'rem_email_1h', 'rem_sms_24h', 'rem_sms_1h', 'rem_call_5m']);
+    expect(texts(await rules(ctx, 'evt_old'))).toEqual(['rem_sms_24h:invitee:1440:on', 'rem_sms_1h:invitee:60:on']);
+    expect(texts(await rules(ctx, 'evt_off'))).toEqual(['rem_sms_24h:invitee:1440:off', 'rem_sms_1h:invitee:60:off']);
+    expect(texts(await rules(ctx, 'evt_host'))).toEqual(['rem_sms_24h:invitee:1440:on', 'rem_sms_1h:invitee:60:on', 'h_sms:host:10:on']);
+    expect(texts(await rules(ctx, 'evt_clash'))).toEqual(['rem_sms_24h:invitee:1440:on', 'rem_sms_1h_text:invitee:60:on']);
+    for (const [id, list] of Object.entries(before)) expect(await rules(ctx, id), id).toEqual(list);
+    expect(await ctx.kv.getJSON(TEXT_TIMES_MARKER)).toMatchObject({ eventTypes: 4 });
+    expect(ctx.logs.filter((l) => l.msg.startsWith('text times:'))).toEqual([{ level: 'info', msg: 'text times: one-time move done', data: { eventTypes: 4 } }]);
+  });
+
+  it('runs once: a 15-minute text set up again afterwards stays, in this process and the next', async () => {
+    const ctx = await meetings();
+    await runTelnyxTextTimesMove(ctx);
+    const old = (await repo.getEventType(ctx, 'evt_old'))!;
+    await repo.saveEventType(ctx, { ...old, reminders: OLD });
+    expect(await runTelnyxTextTimesMove(ctx)).toBe('already_done');
+    expect(await runTelnyxTextTimesMove(makeTestCtx({ kv: ctx.kv }), { readMarker: true })).toBe('already_done');
+    expect(await rules(ctx, 'evt_old')).toEqual(OLD);
+  });
+
+  it('a second run with nothing to change changes nothing either', async () => {
+    const ctx = makeTestCtx({ kv: memoryKV() });
+    await repo.saveEventType(ctx, newEventType(TEST_NOW, { id: 'evt_custom', slug: 'custom', title: 'Custom', reminders: [rule('r2', 'sms', 30)] }));
+    expect(await runTelnyxTextTimesMove(ctx)).toEqual({ eventTypes: 0 });
+    expect(await runTelnyxTextTimesMove(makeTestCtx({ kv: ctx.kv }), { readMarker: true })).toBe('already_done');
+    expect(await rules(ctx, 'evt_custom')).toEqual([rule('r2', 'sms', 30)]);
+  });
+
+  it('runs from the scheduled run of the deploy and the dev route, never from an ordinary run', async () => {
+    const ctx = await meetings();
+    await runScheduled(ctx);
+    expect(texts(await rules(ctx, 'evt_old'))).toEqual(['rem_sms_15m:invitee:15:on']);
+    const summary = await runScheduled(makeTestCtx({ kv: ctx.kv }), { oneTimeMoves: true, stepWaitMs: 50 });
+    expect(summary.textTimes).toEqual({ eventTypes: 4 });
+    expect((await runScheduled(makeTestCtx({ kv: ctx.kv }), { oneTimeMoves: true, stepWaitMs: 50 })).textTimes).toBe('already_done');
+
+    const dev = await meetings();
+    dev.env.mockProviders = true;
+    const res = await handle(apiRequest('POST', '/dev/one-time-moves', { body: {} }), dev);
+    expect(res.status).toBe(200);
+    expect((await res.json()).textTimes).toEqual({ eventTypes: 4 });
   });
 });

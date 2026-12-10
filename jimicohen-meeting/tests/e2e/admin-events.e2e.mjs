@@ -234,8 +234,11 @@ export default defineSuite('admin-events', { mockCreds: true }, async (t) => {
       await dialog.waitFor({ state: 'hidden' });
 
       await panel.getByRole('switch', { name: 'Email the invitee 1 hour before: on' }).click();
-      await panel.getByRole('listitem').filter({ hasText: 'Text the invitee 15 minutes before' }).getByRole('button', { name: 'Remove this reminder' }).click();
-      await panel.getByText('Text the invitee 15 minutes before').waitFor({ state: 'detached' });
+      // The two texts a new meeting type starts with (24 hours and 1 hour before) are removed.
+      for (const sentence of ['Text the invitee 24 hours before', 'Text the invitee 1 hour before']) {
+        await panel.getByRole('listitem').filter({ hasText: sentence }).getByRole('button', { name: 'Remove this reminder' }).click();
+        await panel.getByText(sentence).waitFor({ state: 'detached' });
+      }
     });
 
     await s.step('confirmation and advanced: message, redirect, unlisted, no Google invite, a look of its own', async () => {

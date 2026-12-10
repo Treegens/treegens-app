@@ -21,7 +21,7 @@ async function formValues(page) {
     phone: await form.locator('input[type="tel"]').inputValue(),
     topic: await form.getByRole('textbox', { name: 'What would you like to talk about?' }).inputValue(),
     guests: await form.getByRole('list', { name: 'Guests added' }).getByRole('listitem').allInnerTexts(),
-    sms: await form.getByRole('switch', { name: SMS_OPT_IN }).getAttribute('aria-checked'),
+    sms: String(await form.getByRole('checkbox', { name: SMS_OPT_IN }).isChecked()),
   };
 }
 
@@ -117,7 +117,7 @@ export default defineSuite('public-conflicts', { mockCreds: true }, async (t) =>
       const all = await s.bookings();
       // Sorted here: with the clock frozen both were created at the same instant, so their stored order says nothing.
       s.expect(all.map((b) => `${b.invitee.email} ${b.start}`).sort(), 'bookings').toEqual([`ada@example.com ${WED_2PM}`, `bob@example.com ${WED_230PM}`]);
-      s.expect(all.find((b) => b.invitee.email === 'bob@example.com'), "Bob's booking").toMatchObject({ guests: ['wendy@example.com'], consent: { sms: false, call: true }, invitee: { timezone: 'Europe/Paris', phone: '+14155552671' } });
+      s.expect(all.find((b) => b.invitee.email === 'bob@example.com'), "Bob's booking").toMatchObject({ guests: ['wendy@example.com'], consent: { sms: true, call: true }, invitee: { timezone: 'Europe/Paris', phone: '+14155552671' } });
       s.expect((await s.outbox({ kind: 'calendar_insert' })).map((e) => e.event.start.dateTime).map((d) => new Date(d).toISOString()), 'calendar events').toEqual([WED_2PM, WED_230PM]);
       s.expect((await s.outbox({ kind: 'email', to: 'bob@example.com' })).map((e) => e.subject), "Bob's emails").toEqual(['Confirmed: Intro call with Jimi Cohen, Wed, Nov 18, 3:30 PM GMT+1']);
     });

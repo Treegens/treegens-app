@@ -202,13 +202,14 @@ export async function fillDetails(page, { name, email, phone, sms, call, guests 
     const field = form.locator('input[type="tel"]');
     await field.click();
     await field.pressSequentially(phone);
-    for (const [wanted, label] of [
-      [sms, SMS_OPT_IN],
-      [call, /^Reminder call from /],
-    ]) {
-      if (wanted === undefined) continue;
-      const toggle = form.getByRole('switch', { name: label });
-      if (((await toggle.getAttribute('aria-checked')) === 'true') !== wanted) await toggle.click();
+    // Texts: a checkbox the visitor ticks. The reminder call: a switch.
+    if (sms !== undefined) {
+      const box = form.getByRole('checkbox', { name: SMS_OPT_IN });
+      if ((await box.isChecked()) !== sms) await box.click();
+    }
+    if (call !== undefined) {
+      const toggle = form.getByRole('switch', { name: /^Reminder call from / });
+      if (((await toggle.getAttribute('aria-checked')) === 'true') !== call) await toggle.click();
     }
   }
   if (topic !== undefined) await form.getByRole('textbox', { name: 'What would you like to talk about?' }).fill(topic);

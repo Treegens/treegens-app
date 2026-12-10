@@ -145,16 +145,25 @@ export function callOnlyConsentText(consentText: string): string {
 export const DEFAULT_CALL_LEAD_MINUTES = 5;
 
 /**
- * The reminders a new meeting type starts with (a new account's starter meetings too). The call rings 5
- * minutes before the start: close enough that the guest only has to open the link. A meeting type that was
- * saved earlier keeps the rules it has; this is never applied to it.
+ * The reminders a new meeting type starts with (a new account's starter meetings too): emails and texts a day
+ * and an hour before, and the call 5 minutes before the start, close enough that the guest only has to open
+ * the link. A meeting type that was saved earlier keeps the rules it has; this is never applied to it (the
+ * one-time move in server/lib/seed.ts, runTelnyxTextTimesMove, only replaces the old single 15-minute text).
  */
 export function defaultReminders(): ReminderRule[] {
   return [
     { id: 'rem_email_24h', enabled: true, channel: 'email', audience: 'invitee', trigger: 'before_start', offsetMinutes: 1440 },
     { id: 'rem_email_1h', enabled: true, channel: 'email', audience: 'invitee', trigger: 'before_start', offsetMinutes: 60 },
-    { id: 'rem_sms_15m', enabled: true, channel: 'sms', audience: 'invitee', trigger: 'before_start', offsetMinutes: 15 },
+    ...defaultTextReminders(),
     { id: 'rem_call_5m', enabled: true, channel: 'call', audience: 'invitee', trigger: 'before_start', offsetMinutes: DEFAULT_CALL_LEAD_MINUTES },
+  ];
+}
+
+/** The text reminders a new meeting type starts with: 24 hours and 1 hour before. */
+export function defaultTextReminders(enabled = true): ReminderRule[] {
+  return [
+    { id: 'rem_sms_24h', enabled, channel: 'sms', audience: 'invitee', trigger: 'before_start', offsetMinutes: 1440 },
+    { id: 'rem_sms_1h', enabled, channel: 'sms', audience: 'invitee', trigger: 'before_start', offsetMinutes: 60 },
   ];
 }
 

@@ -4,7 +4,7 @@ import { ArrowLeft, CalendarCheck, CircleAlert, UserPlus } from 'lucide-react';
 import type { PublicEventType, PublicSite } from '../../../shared/types';
 import { callOnlyConsentText, SMS_OPT_IN_TEXT } from '../../../shared/defaults';
 import { dayKey, formatDayKey, formatRange } from '../../lib/tz';
-import { Button, Field, Input, Switch } from '../../ui';
+import { Button, Checkbox, Field, Input, Switch } from '../../ui';
 import { checkPhone, loadPhoneLib } from '../lib/phone';
 import { EMAIL_RE, fillTemplate, firstName, hostFirstName, isWebUrl } from '../lib/text';
 import { GuestsField } from './GuestsField';
@@ -259,7 +259,8 @@ export function DetailsForm({ site, eventType, location, values, onChange, onSub
 
             {hasPhone && (showSms || showCall) ? (
               <div className="bw-reminders">
-                {showSms ? <Switch checked={values.sms} onChange={(sms) => onChange({ sms })} label={SMS_OPT_IN_TEXT} size="sm" /> : null}
+                {/* A checkbox the visitor ticks themselves: it never starts ticked, a number typed in or not. */}
+                {showSms ? <Checkbox className="bw-reminders__sms" checked={values.sms} onChange={(sms) => onChange({ sms })} label={SMS_OPT_IN_TEXT} /> : null}
                 {showCall ? (
                   <Switch
                     checked={values.call}

@@ -267,10 +267,10 @@ export default defineSuite('admin-settings', { mockCreds: true, env: { EMBED_BAS
       await visitor.locator('button.bw-slot').first().click();
       const form = visitor.getByRole('form', { name: 'Your details' });
       await form.getByLabel('Phone').fill(MOBILE);
-      const texts = form.getByRole('switch', { name: SMS_OPT_IN });
+      const texts = form.getByRole('checkbox', { name: SMS_OPT_IN });
       const calls = form.getByRole('switch', { name: "Reminder call from Nia, Jimi's AI assistant" });
       await texts.waitFor();
-      s.expect(await texts.getAttribute('aria-checked'), 'text reminders start off').toBe('false');
+      s.expect(await texts.isChecked(), 'text reminders start unticked').toBe(false);
       s.expect(await calls.getAttribute('aria-checked'), 'reminder calls start off').toBe('false');
       s.expect(await form.locator('.bw-reminders__consent').count(), 'consent wording before anything is switched on').toBe(0);
       await calls.click();

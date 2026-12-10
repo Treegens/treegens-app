@@ -571,11 +571,15 @@ describe('createBooking: a solo event', () => {
     expect(texts).toHaveLength(1);
     expect(new URLSearchParams(texts[0].body).get('To')).toBe('+14155552671');
 
-    const waiting = (await listJobs(ctx)).map((j) => `${j.kind}/${j.channel}@${j.dueAt}`);
+    // Jobs due at the same moment come in no fixed order, so the list is sorted by time, then channel.
+    const jobs = [...(await listJobs(ctx))].sort((a, b) => a.dueAt.localeCompare(b.dueAt) || String(a.channel).localeCompare(String(b.channel)));
+    const waiting = jobs.map((j) => `${j.kind}/${j.channel}@${j.dueAt}`);
     expect(waiting).toEqual([
+      // Texts a day and an hour before, beside the emails (defaultReminders).
       'reminder/email@2026-11-17T14:00:00.000Z',
+      'reminder/sms@2026-11-17T14:00:00.000Z',
       'reminder/email@2026-11-18T13:00:00.000Z',
-      'reminder/sms@2026-11-18T13:45:00.000Z',
+      'reminder/sms@2026-11-18T13:00:00.000Z',
       // A new account's meetings ring 5 minutes before the start (defaultReminders).
       'reminder/call@2026-11-18T13:55:00.000Z',
     ]);

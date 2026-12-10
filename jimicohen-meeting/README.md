@@ -225,11 +225,15 @@ All of this is done in the dashboard under **Integrations**, which has step-by-s
   places automated reminders and the callback number, and the call ends.
 - **Agreeing to texts on the booking form** (both services): the text reminder checkbox reads, word for word, "I agree
   to receive appointment reminder texts from Treely. Msg & data rates may apply. Reply STOP to opt out." It always
-  starts unticked, and only people who tick it are texted. The reminder call is a separate switch with the site's
+  starts unticked, also once a number is typed in, and only people who tick it are texted. The reminder call is a separate switch with the site's
   consent wording under it (Settings, Booking form); that switch still follows "Reminders on by default". The booking
-  keeps the words agreed to and the time (`consent.text`, `consent.at`). Saved meeting types keep their reminder
-  rules; new ones start with email 24 hours and 1 hour before, a text 15 minutes before and a call 5 minutes before,
-  and a text can be added at any time, 24 hours or 1 hour before included.
+  keeps the words agreed to and the time (`consent.text`, `consent.at`).
+- **Reminder times.** New meeting types start with an email and a text 24 hours and 1 hour before, and the reminder
+  call 5 minutes before. The texts go through whichever phone service is in use (Telnyx for Jimi's account once
+  `TELNYX_API_KEY` is set) under the same rules as always: per meeting type, STOP lists and daily limits. A one-time
+  move (`migrations/telnyx-text-times-v1`, run by the deploy's scheduled run for Jimi's account only) gives every
+  meeting type whose only text to the guest was the old default (15 minutes before) the two new texts instead;
+  meeting types with texts set up any other way keep them.
 - **Callback number** (Settings, AI assistant): every reminder call names who it is for in its first sentence and
   ends with "To reach Jimi, call ...", the voicemail too, as the US rules for artificial voice calls require
   (47 CFR 64.1200(b)). It cannot be the number placing the calls (Twilio's or Telnyx's). Without one no reminder call is placed, and Home and

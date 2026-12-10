@@ -103,10 +103,10 @@ export default defineSuite('public-booking', { mockCreds: true }, async (t) => {
       // The number is formatted while typing. The text checkbox starts unticked even on a site whose reminders
       // start on (agreeing to texts is the visitor's own act); the call switch follows the site's default.
       s.expect(await form.locator('input[type="tel"]').inputValue(), 'phone as shown').toBe('(415) 555-2671');
-      const texts = form.getByRole('switch', { name: SMS_OPT_IN });
-      s.expect(await texts.getAttribute('aria-checked'), 'text reminders start unticked').toBe('false');
+      const texts = form.getByRole('checkbox', { name: SMS_OPT_IN });
+      s.expect(await texts.isChecked(), 'text reminders start unticked, with a number typed in').toBe(false);
       await texts.click();
-      s.expect(await texts.getAttribute('aria-checked'), 'text reminders').toBe('true');
+      s.expect(await texts.isChecked(), 'text reminders').toBe(true);
       // Email is set up and Google is connected, so the hint promises both.
       await form.getByText('Your confirmation and calendar invitation go here.').waitFor();
       s.expect(await form.getByRole('switch', { name: "Reminder call from Ava, Jimi's AI assistant" }).getAttribute('aria-checked'), 'reminder call').toBe('true');
@@ -300,14 +300,16 @@ export default defineSuite('public-booking', { mockCreds: true }, async (t) => {
     });
 
     await s.step('reminders wait at exactly the right instants, one per default rule', async () => {
-      s.expect(await jobLines(s), 'queued jobs').toEqual([
+      // Jobs due at the same instant come in no fixed order: compared sorted.
+      s.expect((await jobLines(s)).sort(), 'queued jobs').toEqual([
         `${plus(START, -24 * HOUR)} reminder email invitee`,
+        `${plus(START, -24 * HOUR)} reminder sms invitee`,
         `${plus(START, -1 * HOUR)} reminder email invitee`,
-        `${plus(START, -15 * MINUTE)} reminder sms invitee`,
+        `${plus(START, -1 * HOUR)} reminder sms invitee`,
         // A new account's meetings: the AI assistant rings 5 minutes before the start.
         `${plus(START, -5 * MINUTE)} reminder call invitee`,
       ]);
-      s.expect((await s.jobs()).map((j) => j.ruleId), 'rules').toEqual(['rem_email_24h', 'rem_email_1h', 'rem_sms_15m', 'rem_call_5m']);
+      s.expect((await s.jobs()).map((j) => j.ruleId).sort(), 'rules').toEqual(['rem_call_5m', 'rem_email_1h', 'rem_email_24h', 'rem_sms_1h', 'rem_sms_24h']);
       for (const job of await s.jobs()) s.expect(job, 'job').toMatchObject({ type: 'message', bookingId: booking.id, attempt: 0, forStart: START });
       // Nothing failed on the way and nothing unknown was called.
       s.expect(await s.outbox((e) => !e.ok), 'failed provider calls').toEqual([]);
@@ -432,9 +434,9 @@ export default defineSuite('public-booking', { mockCreds: true }, async (t) => {
       const soon = await s.book({ start: '2026-11-16T15:00:00.000Z', email: 'soon@example.com', phone: PHONE, consent: { sms: true, call: false } });
       s.expect(soon.status, 'booking for this afternoon').toBe(201);
       await s.settle();
-      s.expect(await jobLines(s, { bookingId: soon.data.booking.id }), 'its jobs').toEqual([
+      s.expect((await jobLines(s, { bookingId: soon.data.booking.id })).sort(), 'its jobs').toEqual([
         `${plus('2026-11-16T15:00:00.000Z', -1 * HOUR)} reminder email invitee`,
-        `${plus('2026-11-16T15:00:00.000Z', -15 * MINUTE)} reminder sms invitee`,
+        `${plus('2026-11-16T15:00:00.000Z', -1 * HOUR)} reminder sms invitee`,
       ]);
     });
   });

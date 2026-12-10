@@ -10,7 +10,7 @@
  *   POST   /dev/clock      { now: ISO } freezes time, { now: null } returns to real time,
  *                          { advanceMs: n } moves on from the current (fake or real) time
  *   POST   /dev/run-jobs   what the cron function does            → result of runScheduled
- *   POST   /dev/one-time-moves  the one-time changes to stored data (server/lib/seed.ts) → { shortLinks, assistantModel }
+ *   POST   /dev/one-time-moves  the one-time changes to stored data (server/lib/seed.ts) → { shortLinks, assistantModel, ..., textTimes }
  *
  * Controls for the provider mocks (server/lib/mocks.ts) and direct views for end-to-end tests:
  *
@@ -42,7 +42,7 @@ import { manageToken } from '../lib/booking';
 import type { Ctx, KV } from '../lib/ctx';
 import { HttpError, json, readJson, route, type Route } from '../lib/http';
 import { KEYS, getBookingIndex, getBookings, listJobs } from '../lib/repo';
-import { runAssistantModelMove, runOpenHoursMove, runShortLinkMove, runZoneFollowsDeviceMove } from '../lib/seed';
+import { runAssistantModelMove, runOpenHoursMove, runShortLinkMove, runTelnyxTextTimesMove, runZoneFollowsDeviceMove } from '../lib/seed';
 
 export const DEV_CLOCK_KEY = 'dev/clock';
 export const DEV_OUTBOX_KEY = 'dev/outbox';
@@ -386,6 +386,7 @@ export const routes: Route[] = [
       assistantModel: await runAssistantModelMove(ctx, { readMarker: true }),
       openHours: await runOpenHoursMove(ctx, { readMarker: true }),
       zoneFollowsDevice: await runZoneFollowsDeviceMove(ctx, { readMarker: true }),
+      textTimes: await runTelnyxTextTimesMove(ctx, { readMarker: true }),
     });
   }),
 

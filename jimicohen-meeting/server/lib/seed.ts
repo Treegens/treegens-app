@@ -22,8 +22,8 @@
  * hosts or hours; it renames only the untouched starter title.
  */
 import { ECO_CHAMPIONS_BRAND_ID, isBrandId } from '../../shared/brands';
-import { ALL_DAY_HOURS, DEFAULT_ASSISTANT, WEEKDAY_HOURS, newEventType } from '../../shared/defaults';
-import type { EventType, Host, ShortName, SiteSettings } from '../../shared/types';
+import { ALL_DAY_HOURS, DEFAULT_ASSISTANT, WEEKDAY_HOURS, defaultTextReminders, newEventType } from '../../shared/defaults';
+import type { EventType, Host, ReminderRule, ShortName, SiteSettings } from '../../shared/types';
 import { freeSlug } from './admin/event-types';
 import type { Ctx, KV } from './ctx';
 import { KEYS, getSecrets, listHosts, getSite, updateEventTypes, updateHost, updateSite } from './repo';
@@ -383,4 +383,46 @@ export async function runZoneFollowsDeviceMove(ctx: Ctx, opts?: { readMarker?: b
   ZONE_MOVE_DONE.add(ctx.kv);
   ctx.log('info', 'time zones: one-time move done', { moved, hosts: hosts.length });
   return { moved, hosts: hosts.length };
+}
+
+// ───────────────────────── texts a day and an hour before ─────────────────────────
+
+export const TEXT_TIMES_MARKER = `${KEYS.migrationPrefix}telnyx-text-times-v1`;
+const TEXT_TIMES_DONE = new WeakSet<KV>();
+
+/** The one text rule the old default gave every meeting type: to the guest, 15 minutes before. */
+function oldDefaultText(r: ReminderRule): boolean {
+  return r.channel === 'sms' && r.audience === 'invitee' && r.trigger === 'before_start' && r.offsetMinutes === 15;
+}
+
+/**
+ * With Telnyx sending the texts (2026-12), a guest's reminder texts go 24 hours and 1 hour before the meeting.
+ * Once, for Jimi's own account (the deploy's scheduled run only does this one): every meeting type whose texts
+ * to the guest are exactly the old default (one text, 15 minutes before) gets the two new ones in its place,
+ * switched on or off as the old one was. A meeting type with any other texts to the guest was set up by hand
+ * and stays as it is. Emails, calls and texts to the host are not touched. Run and guarded like the moves above.
+ */
+export async function runTelnyxTextTimesMove(ctx: Ctx, opts?: { readMarker?: boolean }): Promise<{ eventTypes: number } | 'already_done'> {
+  if (!opts?.readMarker && TEXT_TIMES_DONE.has(ctx.kv)) return 'already_done';
+  if (await ctx.kv.getJSON(TEXT_TIMES_MARKER)) {
+    TEXT_TIMES_DONE.add(ctx.kv);
+    return 'already_done';
+  }
+  let eventTypes = 0; // counted inside the write, which may run again on a conflict
+  await updateEventTypes(ctx, (list) => {
+    eventTypes = 0;
+    const next = list.map((e) => {
+      const texts = e.reminders.filter((r) => r.channel === 'sms' && r.audience === 'invitee');
+      if (texts.length !== 1 || !oldDefaultText(texts[0])) return e;
+      const taken = new Set(e.reminders.filter((r) => r !== texts[0]).map((r) => r.id));
+      const fresh = defaultTextReminders(texts[0].enabled).map((r) => (taken.has(r.id) ? { ...r, id: `${r.id}_text` } : r));
+      eventTypes++;
+      return { ...e, reminders: e.reminders.flatMap((r) => (r === texts[0] ? fresh : [r])) };
+    });
+    return eventTypes ? { next, result: undefined } : { keep: undefined };
+  });
+  await ctx.kv.setJSON(TEXT_TIMES_MARKER, { at: ctx.now().toISOString(), eventTypes }, { onlyIfNew: true });
+  TEXT_TIMES_DONE.add(ctx.kv);
+  ctx.log('info', 'text times: one-time move done', { eventTypes });
+  return { eventTypes };
 }

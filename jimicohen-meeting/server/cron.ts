@@ -14,7 +14,7 @@ import { accountCtx, approvalOf, defaultCtx, KEYS as ACCOUNT_KEYS, listAccounts,
 import type { Ctx } from './lib/ctx';
 import { runDueJobs } from './lib/jobs';
 import { KEYS, PRUNE_BUDGET_MS, PRUNE_LIMIT_PER_PREFIX, cacheGet, cacheSet, listHosts, pruneEphemeral } from './lib/repo';
-import { runAssistantModelMove, runOpenHoursMove, runOwnerAllDayMove, runShortLinkMove, runZoneFollowsDeviceMove } from './lib/seed';
+import { runAssistantModelMove, runOpenHoursMove, runOwnerAllDayMove, runShortLinkMove, runTelnyxTextTimesMove, runZoneFollowsDeviceMove } from './lib/seed';
 import { DAY_MS } from './lib/time';
 import { countAttendedTrees } from './lib/trees';
 
@@ -234,6 +234,7 @@ export async function runScheduled(ctx: Ctx, opts?: ScheduledRunOptions): Promis
     summary.openHours = await networkStep(ctx, 'the open hours move', ONE_TIME_MOVES_MS, () => runOpenHoursMove(ctx));
     summary.ownerAllDay = await networkStep(ctx, 'the owner all-day move', ONE_TIME_MOVES_MS, () => runOwnerAllDayMove(ctx));
     summary.zoneFollowsDevice = await networkStep(ctx, 'the time zone move', ONE_TIME_MOVES_MS, () => runZoneFollowsDeviceMove(ctx));
+    summary.textTimes = await networkStep(ctx, 'the text times move', ONE_TIME_MOVES_MS, () => runTelnyxTextTimesMove(ctx));
   }
 
   const lastRun = await step(ctx, 'reading the housekeeping marker', () => cacheGet<{ at: string }>(ctx, HOUSEKEEPING_MARK));

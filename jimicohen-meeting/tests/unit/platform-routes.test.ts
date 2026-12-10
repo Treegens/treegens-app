@@ -11,9 +11,10 @@ import { rateLimitKey } from '../../server/lib/auth';
 import { signStripePayload } from '../../server/lib/billing';
 import { sha256Hex, signPayload } from '../../server/lib/crypto';
 import type { Ctx, Env } from '../../server/lib/ctx';
+import type { EventType } from '../../shared/types';
 import { buildGoogleAuthUrl, stateAccountSlug } from '../../server/lib/google';
 import { createMockFetch } from '../../server/lib/mocks';
-import { getBooking, getCall, getSecrets, getSite, listJobs, putJob, saveSecrets, updateHost, updateSite } from '../../server/lib/repo';
+import { getBooking, getCall, getSecrets, getSite, listEventTypes, listJobs, putJob, saveEventType, saveSecrets, updateHost, updateSite } from '../../server/lib/repo';
 import { memoryKV } from '../../server/lib/store';
 import { publicRequestUrls } from '../../server/lib/twilio';
 import { createBooking } from '../../server/lib/booking';
@@ -739,6 +740,25 @@ describe('the scheduled run across accounts', () => {
     expect(Object.keys(summary.accounts as object)).toEqual(['ada']);
     expect(await listJobs(await accountCtx(ctx, B))).toHaveLength(1);
     expect(await listJobs(await accountCtx(ctx, accounts[2]))).toHaveLength(1);
+  });
+
+  it("the move to texts a day and an hour before runs for Jimi's account only", async () => {
+    const ctx = platform();
+    await verified(ctx, { slug: 'ada', code: 'TREEGEN' });
+    const ada = await accountCtx(ctx, (await accountBySlug(ctx, 'ada')) as Account);
+    const jimiCtx = defaultCtx(ctx);
+    const oldTexts = (reminders: EventType['reminders']) => [
+      ...reminders.filter((r) => r.channel !== 'sms'),
+      { id: 'rem_sms_15m', enabled: true, channel: 'sms' as const, audience: 'invitee' as const, trigger: 'before_start' as const, offsetMinutes: 15 },
+    ];
+    for (const c of [jimiCtx, ada]) {
+      const [first] = await listEventTypes(c);
+      await saveEventType(c, { ...first, reminders: oldTexts(first.reminders) });
+    }
+    const smsOf = async (c: Ctx) => (await listEventTypes(c))[0].reminders.filter((r) => r.channel === 'sms').map((r) => r.offsetMinutes);
+    await runPlatformScheduled(ctx, { oneTimeMoves: true, stepWaitMs: 0 });
+    expect(await smsOf(jimiCtx)).toEqual([1440, 60]);
+    expect(await smsOf(ada)).toEqual([15]);
   });
 
   it('takes turns: the accounts a run did not get to come first in the next run', async () => {
