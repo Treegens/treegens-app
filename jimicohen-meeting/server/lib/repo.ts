@@ -158,6 +158,14 @@ export function tidySecrets(input: Secrets | null | undefined): Secrets {
     out.twilio = { accountSid: str(t.accountSid), authToken: str(t.authToken), fromNumber: str(t.fromNumber) };
     if (str(t.messagingServiceSid)) out.twilio.messagingServiceSid = str(t.messagingServiceSid);
   }
+  const x = input?.telnyx;
+  if (x && (str(x.apiKey) || str(x.applicationId) || str(x.fromNumber) || str(x.publicKey) || str(x.messagingProfileId) || str(x.accountSid))) {
+    out.telnyx = { apiKey: str(x.apiKey), applicationId: str(x.applicationId), fromNumber: str(x.fromNumber), publicKey: str(x.publicKey) };
+    if (str(x.messagingProfileId)) out.telnyx.messagingProfileId = str(x.messagingProfileId);
+    if (str(x.accountSid)) out.telnyx.accountSid = str(x.accountSid);
+  }
+  // Only a choice of Telnyx is kept: Twilio is what an absent choice means.
+  if (input?.phone?.provider === 'telnyx') out.phone = { provider: 'telnyx' };
   if (str(input?.anthropic?.apiKey)) out.anthropic = { apiKey: str(input?.anthropic?.apiKey) };
   if (str(input?.resend?.apiKey)) out.resend = { apiKey: str(input?.resend?.apiKey) };
   return out;
@@ -177,6 +185,15 @@ export function applySecretOverrides(stored: Secrets, overrides: Env['overrides'
       fromNumber: str(o.twilioFromNumber) || stored.twilio?.fromNumber || '',
       messagingServiceSid: stored.twilio?.messagingServiceSid,
     },
+    telnyx: {
+      apiKey: str(o.telnyxApiKey) || stored.telnyx?.apiKey || '',
+      applicationId: str(o.telnyxApplicationId) || stored.telnyx?.applicationId || '',
+      fromNumber: str(o.telnyxFromNumber) || stored.telnyx?.fromNumber || '',
+      publicKey: str(o.telnyxPublicKey) || stored.telnyx?.publicKey || '',
+      messagingProfileId: str(o.telnyxMessagingProfileId) || stored.telnyx?.messagingProfileId || '',
+      accountSid: str(o.telnyxAccountSid) || stored.telnyx?.accountSid || '',
+    },
+    phone: stored.phone,
     anthropic: { apiKey: str(o.anthropicApiKey) || stored.anthropic?.apiKey || '' },
     resend: { apiKey: str(o.resendApiKey) || stored.resend?.apiKey || '' },
   });

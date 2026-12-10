@@ -64,6 +64,12 @@ export interface Env {
     twilioAccountSid?: string;
     twilioAuthToken?: string;
     twilioFromNumber?: string;
+    telnyxApiKey?: string;
+    telnyxApplicationId?: string;
+    telnyxFromNumber?: string;
+    telnyxPublicKey?: string;
+    telnyxMessagingProfileId?: string;
+    telnyxAccountSid?: string;
     anthropicApiKey?: string;
     resendApiKey?: string;
     /** the platform's Stripe keys (treely.si plans); normally pasted on the Platform page instead */

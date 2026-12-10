@@ -421,7 +421,7 @@ export interface Job {
 
 export interface SendResult {
   ok: boolean;
-  provider: string; // "resend" | "gmail" | "twilio" | "mock" | "none"
+  provider: string; // "resend" | "gmail" | "twilio" | "telnyx" | "mock" | "none"
   id?: string;
   error?: string;
   skipped?: string; // reason when deliberately not sent (no consent, outside call window, not configured)
@@ -509,9 +509,30 @@ export interface BrandSettings {
   updatedAt: ISODateTime;
 }
 
+/** Which phone service sends texts and places reminder calls. Absent: Twilio, as before Telnyx existed. */
+export type PhoneProvider = 'twilio' | 'telnyx';
+
+export interface TelnyxSecrets {
+  /** v2 API key (secret) */
+  apiKey: string;
+  /** the TeXML Application that places and answers the calls (numeric id) */
+  applicationId: string;
+  /** E.164 number calls and texts come from */
+  fromNumber: string;
+  /** the account's Ed25519 public key (base64), for checking webhook signatures. Not a secret. */
+  publicKey: string;
+  /** optional: the Messaging Profile texts go out with */
+  messagingProfileId?: string;
+  /** optional: the Telnyx account id (a UUID). Looked up from the API key when it is not given. */
+  accountSid?: string;
+}
+
 export interface Secrets {
   google?: { clientId: string; clientSecret: string };
   twilio?: { accountSid: string; authToken: string; fromNumber: string; messagingServiceSid?: string };
+  telnyx?: TelnyxSecrets;
+  /** which of the two phone services is in use; only one is at a time */
+  phone?: { provider: PhoneProvider };
   anthropic?: { apiKey: string };
   resend?: { apiKey: string };
 }
@@ -828,6 +849,23 @@ export interface IntegrationsStatus {
     fromNumber?: string;
     messagingServiceSid?: string;
   };
+  /**
+   * The phone service in use and what it can do right now: the Twilio card's values when Twilio is in use,
+   * Telnyx's when Telnyx is. Absent from answers made before Telnyx existed (read it as Twilio).
+   */
+  phone?: { provider: PhoneProvider; configured: boolean; calls: boolean; fromNumber?: string };
+  telnyx?: {
+    /** texts can be sent: an API key and a number */
+    configured: boolean;
+    /** calls can be placed: also a TeXML Application and the public key that proves Telnyx's webhooks */
+    calls: boolean;
+    apiKeyMasked?: string;
+    applicationId?: string;
+    fromNumber?: string;
+    publicKey?: string;
+    messagingProfileId?: string;
+    accountSid?: string;
+  };
   anthropic: { configured: boolean; model: string };
   email: {
     setting: 'auto' | 'resend' | 'gmail' | 'none';
@@ -848,6 +886,7 @@ export interface IntegrationsStatus {
   environment?: {
     google: { clientId: boolean; clientSecret: boolean };
     twilio: { accountSid: boolean; authToken: boolean; fromNumber: boolean };
+    telnyx?: { apiKey: boolean; applicationId: boolean; fromNumber: boolean; publicKey: boolean; messagingProfileId: boolean; accountSid: boolean };
     anthropic: { apiKey: boolean };
     resend: { apiKey: boolean };
   };
@@ -857,6 +896,9 @@ export interface IntegrationsStatus {
 export interface IntegrationsUpdate {
   google?: { clientId?: string; clientSecret?: string };
   twilio?: { accountSid?: string; authToken?: string; fromNumber?: string; messagingServiceSid?: string };
+  telnyx?: { apiKey?: string; applicationId?: string; fromNumber?: string; publicKey?: string; messagingProfileId?: string; accountSid?: string };
+  /** switches the phone service in use */
+  phone?: { provider?: PhoneProvider };
   anthropic?: { apiKey?: string };
   resend?: { apiKey?: string };
 }
