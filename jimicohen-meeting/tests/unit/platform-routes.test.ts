@@ -13,7 +13,7 @@ import { sha256Hex, signPayload } from '../../server/lib/crypto';
 import type { Ctx, Env } from '../../server/lib/ctx';
 import { buildGoogleAuthUrl, stateAccountSlug } from '../../server/lib/google';
 import { createMockFetch } from '../../server/lib/mocks';
-import { getBooking, getCall, getSite, listJobs, putJob, saveSecrets, updateHost, updateSite } from '../../server/lib/repo';
+import { getBooking, getCall, getSecrets, getSite, listJobs, putJob, saveSecrets, updateHost, updateSite } from '../../server/lib/repo';
 import { memoryKV } from '../../server/lib/store';
 import { publicRequestUrls } from '../../server/lib/twilio';
 import { createBooking } from '../../server/lib/booking';
@@ -694,11 +694,25 @@ describe('email for an account', () => {
   });
 
   it("never lends Jimi's own Twilio or Anthropic keys to an account", async () => {
-    const ctx = platform({ overrides: { twilioAccountSid: 'AC'.padEnd(34, '1'), twilioAuthToken: 'token-token-token-1', twilioFromNumber: '+15005550006', anthropicApiKey: 'sk-ant-xxxxxxxxxxxxxxxxxxxx' } });
+    const ctx = platform({
+      overrides: {
+        twilioAccountSid: 'AC'.padEnd(34, '1'),
+        twilioAuthToken: 'token-token-token-1',
+        twilioFromNumber: '+15005550006',
+        anthropicApiKey: 'sk-ant-xxxxxxxxxxxxxxxxxxxx',
+        telnyxApiKey: 'KEYjimisOwnTelnyxKeyValue0001',
+        telnyxSmsEnabled: 'true',
+      },
+    });
     await verified(ctx, { slug: 'ada', code: 'TREEGEN' });
     const tenant = await accountCtx(ctx, (await accountBySlug(ctx, 'ada')) as Account);
     expect(tenant.env.overrides.twilioAccountSid).toBeUndefined();
     expect(tenant.env.overrides.anthropicApiKey).toBeUndefined();
+    // Jimi's TELNYX_* settings pick Telnyx for his own account only.
+    expect(tenant.env.overrides.telnyxApiKey).toBeUndefined();
+    expect(tenant.env.overrides.telnyxSmsEnabled).toBeUndefined();
+    expect((await getSecrets(tenant)).phone).toBeUndefined();
+    expect((await getSecrets(defaultCtx(ctx))).phone).toEqual({ provider: 'telnyx' });
     expect(tenant.env.setupCodeHash).toBeNull();
     expect(tenant.env.publicBaseUrl).toBe('https://treely.si/ada');
   });

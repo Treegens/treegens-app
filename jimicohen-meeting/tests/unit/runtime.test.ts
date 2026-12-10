@@ -20,6 +20,12 @@ const ENV_NAMES = [
   'TWILIO_ACCOUNT_SID',
   'TWILIO_AUTH_TOKEN',
   'TWILIO_FROM_NUMBER',
+  'TELNYX_API_KEY',
+  'TELNYX_TEXML_APP_ID',
+  'TELNYX_FROM_NUMBER',
+  'TELNYX_PUBLIC_KEY',
+  'TELNYX_MESSAGING_PROFILE_ID',
+  'TELNYX_SMS_ENABLED',
   'ANTHROPIC_API_KEY',
   'RESEND_API_KEY',
   'STRIPE_SECRET_KEY',
@@ -73,6 +79,12 @@ describe('envFromProcess', () => {
     process.env.TWILIO_ACCOUNT_SID = 'AC1';
     process.env.TWILIO_AUTH_TOKEN = 'ttoken';
     process.env.TWILIO_FROM_NUMBER = '+15550001111';
+    process.env.TELNYX_API_KEY = 'KEYtelnyx';
+    process.env.TELNYX_TEXML_APP_ID = '1293384261075731499';
+    process.env.TELNYX_FROM_NUMBER = '+13125550199';
+    process.env.TELNYX_PUBLIC_KEY = 'pubkey=';
+    process.env.TELNYX_MESSAGING_PROFILE_ID = 'profile-id';
+    process.env.TELNYX_SMS_ENABLED = 'true';
     process.env.ANTHROPIC_API_KEY = anthropicShaped('a');
     process.env.RESEND_API_KEY = 'rkey';
     process.env.EMBED_BASE_URL = 'https://meeting-site.netlify.app/meeting/';
@@ -93,6 +105,12 @@ describe('envFromProcess', () => {
         twilioAccountSid: 'AC1',
         twilioAuthToken: 'ttoken',
         twilioFromNumber: '+15550001111',
+        telnyxApiKey: 'KEYtelnyx',
+        telnyxApplicationId: '1293384261075731499',
+        telnyxFromNumber: '+13125550199',
+        telnyxPublicKey: 'pubkey=',
+        telnyxMessagingProfileId: 'profile-id',
+        telnyxSmsEnabled: 'true',
         anthropicApiKey: anthropicShaped('a'),
         resendApiKey: 'rkey',
         stripeSecretKey: 'sk_test_abc',

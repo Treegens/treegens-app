@@ -197,6 +197,37 @@ function knownSid(c: StoredCall): string | undefined {
   return c.line === 'telnyx' ? c.telnyxSid : c.twilioSid;
 }
 
+/**
+ * Telnyx may name a reminder call without our call id: a status callback sent to the bare /telnyx/voice/status
+ * address, or our own outbound call answered through the TeXML Application's voice URL (/telnyx/voice/inbound).
+ * These short-lived notes find the call again, by Telnyx's call id and by the number called.
+ */
+const TELNYX_LOOKUP_TTL_SEC = 2 * 60 * 60;
+const TELNYX_OUT_TTL_SEC = 10 * 60;
+
+async function telnyxLookupKey(kind: 'sid' | 'out', value: string): Promise<string> {
+  return `telnyx-${kind}-${(await sha256Hex(value)).slice(0, 40)}`;
+}
+
+async function noteTelnyxCall(ctx: Ctx, call: Pick<StoredCall, 'id' | 'to'>, sid: string | undefined): Promise<void> {
+  await cacheSet(ctx, await telnyxLookupKey('out', call.to), { callId: call.id }, TELNYX_OUT_TTL_SEC);
+  if (sid) await cacheSet(ctx, await telnyxLookupKey('sid', sid), { callId: call.id }, TELNYX_LOOKUP_TTL_SEC);
+}
+
+/** The Telnyx reminder call a webhook without `c` is about: by its call id first, then by the number called. */
+async function findTelnyxCall(ctx: Ctx, form: URLSearchParams): Promise<StoredCall | null> {
+  const sid = form.get('CallSid');
+  const to = normalizePhone(form.get('To') ?? '');
+  const ids: string[] = [];
+  if (sid) ids.push((await cacheGet<{ callId: string }>(ctx, await telnyxLookupKey('sid', sid)))?.callId ?? '');
+  if (to) ids.push((await cacheGet<{ callId: string }>(ctx, await telnyxLookupKey('out', to)))?.callId ?? '');
+  for (const id of ids) {
+    const call = id ? await loadCall(ctx, id) : null;
+    if (call && lineOf(call) === 'telnyx' && telnyxWebhookMatches(call, form)) return call;
+  }
+  return null;
+}
+
 function callKey(id: string): string {
   return `${CALL_KEY_PREFIX}${id}`;
 }
@@ -1293,6 +1324,7 @@ async function placeCall(ctx: Ctx, account: CallLine, p: { booking: Booking; pur
   try {
     if (purpose === 'reminder') await cacheSet(ctx, `call-recent-${booking.id}`, { callId: call.id }, RECENT_CALL_TTL_SEC);
     if (sid) await mutateCall(ctx, call.id, (c) => withSid(c, sid));
+    if (account.kind === 'telnyx') await noteTelnyxCall(ctx, call, sid);
   } catch (err) {
     // The phone is already ringing. Bookkeeping trouble must not turn that into a failure (which would be retried).
     ctx.log('warn', 'voice: the call was placed but could not be noted', { callId: call.id, error: shortError(err) });
@@ -1366,6 +1398,7 @@ async function stepStart(ctx: Ctx, call: StoredCall, form: URLSearchParams): Pro
   const p = callPhrases(call.script, now.getTime(), call.purpose);
   const sid = sidFrom(form, call);
   const accountSid = call.line === 'telnyx' && isTelnyxAccountSid(form.get('AccountSid')) ? form.get('AccountSid')! : undefined;
+  if (call.line === 'telnyx' && sid && !call.telnyxSid) await noteTelnyxCall(ctx, call, sid).catch(() => undefined);
   const noted = (c: StoredCall): StoredCall => {
     const next = withSid(c, sid);
     return accountSid && !next.telnyxAccountSid ? { ...next, telnyxAccountSid: accountSid } : next;
@@ -1820,6 +1853,11 @@ export async function handleVoiceWebhook(ctx: Ctx, req: Request, step: 'start' |
   let call: StoredCall | null = null;
   try {
     call = await loadCall(ctx, callId);
+    // Telnyx can report on a call at the bare status address, without our id: it is found by its own.
+    if (!call && !callId && line === 'telnyx' && step === 'status') call = await findTelnyxCall(ctx, form);
+    if (line === 'telnyx' && step === 'status') {
+      ctx.log('info', 'voice: Telnyx call status', { callId: call?.id ?? callId, status: form.get('CallStatus') ?? '' });
+    }
     // A call placed by the other service, or a Telnyx webhook for another Telnyx account or number: one signing
     // key can serve several accounts, and Telnyx's signature does not cover the address, so the call's own
     // record has to agree with what the webhook says.
@@ -1899,9 +1937,17 @@ export async function handleInboundCall(ctx: Ctx, req: Request): Promise<Respons
   const speech: Speech = { ...DEFAULT_SPEECH, line: 'telnyx' };
   try {
     const [site, hosts, account] = await Promise.all([getSite(ctx), listHosts(ctx), getTelnyxAccount(ctx)]);
-    // Only a call to this account's own number: one Telnyx account can serve several of ours.
     const to = normalizePhone(read.get('To') ?? '');
-    if (!account || !to || to !== normalizePhone(account.fromNumber)) return hangupTwiml('', speech);
+    const from = normalizePhone(read.get('From') ?? '');
+    const ours = account ? normalizePhone(account.fromNumber) : null;
+    // Our own reminder call, answered through the Application's voice URL rather than the one it was placed
+    // with: it gets the live reminder conversation, as if it had come to its start address.
+    if (ours && from === ours && to && to !== ours) {
+      const call = await findTelnyxCall(ctx, read);
+      return call ? await stepStart(ctx, call, read) : hangupTwiml('', speech);
+    }
+    // Only a call to this account's own number: one Telnyx account can serve several of ours.
+    if (!account || !to || to !== ours) return hangupTwiml('', speech);
     const assistant: AssistantSettings = { ...DEFAULT_ASSISTANT, ...(site.assistant ?? {}) };
     const voice: Speech = { voice: voiceSetting(assistant.voice), language: languageSetting(assistant.language), line: 'telnyx' };
     const owner = hosts.find((h) => h.id === site.ownerHostId);

@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { FormEvent, ReactNode, RefObject } from 'react';
 import { ArrowLeft, CalendarCheck, CircleAlert, UserPlus } from 'lucide-react';
 import type { PublicEventType, PublicSite } from '../../../shared/types';
+import { callOnlyConsentText, SMS_OPT_IN_TEXT } from '../../../shared/defaults';
 import { dayKey, formatDayKey, formatRange } from '../../lib/tz';
 import { Button, Field, Input, Switch } from '../../ui';
 import { checkPhone, loadPhoneLib } from '../lib/phone';
@@ -95,14 +96,14 @@ export function DetailsForm({ site, eventType, location, values, onChange, onSub
 
   const consentText = useMemo(
     () =>
-      fillTemplate(agreesToCall ? site.booking.consentText : (site.booking.consentTextSms ?? site.booking.consentText), {
+      fillTemplate(callOnlyConsentText(site.booking.consentText), {
         host_first_name: hostFirst,
         host_name: eventType.hosts[0]?.name ?? site.profile.name,
         assistant_name: site.assistantName,
         site_name: site.profile.name,
         event_name: eventType.title,
       }),
-    [site, eventType, hostFirst, agreesToCall],
+    [site, eventType, hostFirst],
   );
   // The email hint says only what really goes to that address.
   const emailed = site.features.email !== false;
@@ -258,7 +259,7 @@ export function DetailsForm({ site, eventType, location, values, onChange, onSub
 
             {hasPhone && (showSms || showCall) ? (
               <div className="bw-reminders">
-                {showSms ? <Switch checked={values.sms} onChange={(sms) => onChange({ sms })} label="Text me the confirmation and reminders" size="sm" /> : null}
+                {showSms ? <Switch checked={values.sms} onChange={(sms) => onChange({ sms })} label={SMS_OPT_IN_TEXT} size="sm" /> : null}
                 {showCall ? (
                   <Switch
                     checked={values.call}
@@ -268,7 +269,7 @@ export function DetailsForm({ site, eventType, location, values, onChange, onSub
                     size="sm"
                   />
                 ) : null}
-                {(showSms && values.sms) || (showCall && values.call) ? <p className="bw-reminders__consent">{consentText}</p> : null}
+                {agreesToCall ? <p className="bw-reminders__consent">{consentText}</p> : null}
               </div>
             ) : null}
           </div>

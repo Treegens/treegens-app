@@ -264,7 +264,8 @@ export function BookingWidget({ site, eventType, mode, reschedule, onBooked, pre
     guestsOpen: false,
     answers: {},
     locationText: '',
-    sms: site.booking.reminderOptInDefault,
+    // The text checkbox always starts unticked: agreeing to texts has to be the visitor's own act.
+    sms: false,
     call: site.booking.reminderOptInDefault,
     website: '',
   }));

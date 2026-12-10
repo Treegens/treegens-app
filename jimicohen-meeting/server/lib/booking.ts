@@ -31,7 +31,7 @@
  */
 import { brandLine, brandOf, bookUrlFor, isBrandId, siteForBrand, viewFor, type Brand } from '../../shared/brands';
 import { CALENDAR_PENDING, endedOnItsDay, testingEndedAdvice } from '../../shared/calendar';
-import { smsOnlyConsentText } from '../../shared/defaults';
+import { callOnlyConsentText, SMS_OPT_IN_TEXT } from '../../shared/defaults';
 import { SHORT_LINKS, shortLinkTarget, shortNameFor, shortUrlOf } from '../../shared/shortLinks';
 import { sanitizeCustomCss } from '../../shared/theme';
 import type {
@@ -450,7 +450,7 @@ function buildPublicSite(ctx: Ctx, p: LoadedSite, brand: Brand | null = null): P
   const booking: PublicSite['booking'] = {
     reminderOptInDefault: site.booking?.reminderOptInDefault === true,
     consentText,
-    consentTextSms: smsOnlyConsentText(consentText),
+    consentTextSms: SMS_OPT_IN_TEXT,
   };
   if (site.booking?.privacyUrl) booking.privacyUrl = site.booking.privacyUrl;
   return {
@@ -1619,20 +1619,21 @@ export async function createBooking(ctx: Ctx, req: CreateBookingRequest, opts?: 
   // Step 5: the booking itself.
   const assignedHosts = pickHosts(assigned, s.byId);
   const consentHost = eventHosts[0] ?? ownerOf(s.site, s.hosts);
-  // The words the visitor saw under the switches: texts alone get the wording without the call. The wording
-  // is the site's for every brand; only {{site_name}} reads as the page did (the brand's name on its pages).
+  // The words the visitor agreed to: the text checkbox's own sentence, and for a call the site's wording
+  // (its call-only form). The site's wording is the same for every brand; only {{site_name}} reads as the page
+  // did (the brand's name on its pages).
   const siteConsent = s.site.booking?.consentText ?? '';
   const shown = viewFor(s.site, eventType);
-  const consentText =
-    sms || call
-      ? renderTemplate(call ? siteConsent : smsOnlyConsentText(siteConsent), {
-          host_first_name: firstName(consentHost?.name ?? s.site.profile.name),
-          host_name: consentHost?.name ?? s.site.profile.name,
-          assistant_name: s.site.assistant?.name ?? '',
-          site_name: shown.profile.name,
-          event_name: eventType.title,
-        }).trim()
-      : '';
+  const callConsent = call
+    ? renderTemplate(callOnlyConsentText(siteConsent), {
+        host_first_name: firstName(consentHost?.name ?? s.site.profile.name),
+        host_name: consentHost?.name ?? s.site.profile.name,
+        assistant_name: s.site.assistant?.name ?? '',
+        site_name: shown.profile.name,
+        event_name: eventType.title,
+      }).trim()
+    : '';
+  const consentText = [sms ? SMS_OPT_IN_TEXT : '', callConsent].filter(Boolean).join(' ');
   const at = nowIso(ctx);
   const invitee: Booking['invitee'] = { name: input.name, email: input.email, timezone: input.timezone };
   if (input.phone) invitee.phone = input.phone;

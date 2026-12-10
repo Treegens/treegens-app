@@ -116,11 +116,29 @@ export const DEFAULT_CONSENT_TEXT =
 export const DEFAULT_SMS_CONSENT_TEXT = 'By adding your number you agree to receive texts about this meeting, such as the confirmation and reminders. Message and data rates may apply.';
 
 /**
+ * The words of the text reminder checkbox on the booking form, exactly as carriers expect to see them
+ * (10DLC). Unchecked until the visitor ticks it; stored with the booking when they do.
+ */
+export const SMS_OPT_IN_TEXT = 'I agree to receive appointment reminder texts from Treely. Msg & data rates may apply. Reply STOP to opt out.';
+
+/** The default consent for the reminder call alone: texts have their own checkbox and wording. */
+export const DEFAULT_CALL_CONSENT_TEXT =
+  "By choosing the reminder call you agree to receive an automated reminder call from {{host_first_name}}'s AI assistant about this meeting.";
+
+/**
  * The consent wording when no call is agreed to. The default wording names a call, so it has a texts-only
  * twin. A wording the owner wrote is theirs and is shown as written.
  */
 export function smsOnlyConsentText(consentText: string): string {
   return consentText.trim() === DEFAULT_CONSENT_TEXT ? DEFAULT_SMS_CONSENT_TEXT : consentText;
+}
+
+/**
+ * The consent wording shown under the reminder call switch. The default wording names texts too, so it has a
+ * call-only twin; a wording the owner wrote is theirs and is shown as written, with its names filled in.
+ */
+export function callOnlyConsentText(consentText: string): string {
+  return consentText.trim() === DEFAULT_CONSENT_TEXT ? DEFAULT_CALL_CONSENT_TEXT : consentText;
 }
 
 /** How long before the meeting the reminder call of a new meeting type rings. */

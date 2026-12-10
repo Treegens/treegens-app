@@ -1712,7 +1712,7 @@ describe('integrations', () => {
       environment: {
         google: { clientId: false, clientSecret: false },
         twilio: { accountSid: false, authToken: false, fromNumber: false },
-        telnyx: { apiKey: false, applicationId: false, fromNumber: false, publicKey: false, messagingProfileId: false, accountSid: false },
+        telnyx: { apiKey: false, applicationId: false, fromNumber: false, publicKey: false, messagingProfileId: false, smsEnabled: false },
         anthropic: { apiKey: false },
         resend: { apiKey: false },
       },
@@ -1814,7 +1814,7 @@ describe('integrations', () => {
     expect(status.environment).toEqual({
       google: { clientId: true, clientSecret: true },
       twilio: { accountSid: true, authToken: false, fromNumber: false },
-      telnyx: { apiKey: false, applicationId: false, fromNumber: false, publicKey: false, messagingProfileId: false, accountSid: false },
+      telnyx: { apiKey: false, applicationId: false, fromNumber: false, publicKey: false, messagingProfileId: false, smsEnabled: false },
       anthropic: { apiKey: true },
       resend: { apiKey: false },
     });

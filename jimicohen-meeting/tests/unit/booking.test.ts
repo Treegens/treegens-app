@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CALENDAR_PENDING } from '../../shared/calendar';
-import { DEFAULT_CONSENT_TEXT, DEFAULT_SMS_CONSENT_TEXT, defaultOwnerHost, newEventType, starterEventTypes } from '../../shared/defaults';
+import { DEFAULT_CONSENT_TEXT, defaultOwnerHost, SMS_OPT_IN_TEXT, newEventType, starterEventTypes } from '../../shared/defaults';
 import type { Booking, BookingIndexEntry, CreateBookingRequest, EventType, Host, HostGoogle, Job } from '../../shared/types';
 // The job module first, on purpose: booking.ts is then loaded from inside the import cycle
 // jobs > sms > booking, which is the order that could leave the gcal_sync handler unregistered.
@@ -564,7 +564,8 @@ describe('createBooking: a solo event', () => {
       sms: true,
       call: true,
       at: NOW,
-      text: "By adding your number you agree to receive reminder texts and an automated reminder call from Jimi's AI assistant about this meeting. Message and data rates may apply.",
+      // The text checkbox's own sentence, then the call's wording (the default's call-only form, names filled in).
+      text: "I agree to receive appointment reminder texts from Treely. Msg & data rates may apply. Reply STOP to opt out. By choosing the reminder call you agree to receive an automated reminder call from Jimi's AI assistant about this meeting.",
     });
     const texts = calls.filter((c) => c.url.startsWith(TWILIO_ROOT));
     expect(texts).toHaveLength(1);
@@ -590,7 +591,7 @@ describe('createBooking: a solo event', () => {
     net(withTwilio);
     const b = await createBooking(withTwilio, request({ phone: '+14155552671', consent: { sms: false, call: true } }));
     expect(b.booking.consent).toMatchObject({ sms: false, call: true });
-    expect(b.booking.consent.text).toContain("Jimi's AI assistant");
+    expect(b.booking.consent.text).toBe("By choosing the reminder call you agree to receive an automated reminder call from Jimi's AI assistant about this meeting.");
 
     // Consent without a number means nothing.
     const c = await createBooking(withTwilio, request({ start: '2026-11-18T15:00:00.000Z', email: 'grace@example.com', consent: { sms: true, call: true } }));
@@ -617,23 +618,26 @@ describe('createBooking: a solo event', () => {
 
     const site = await toPublicSite(ctx);
     expect(site.booking.consentText).toBe(DEFAULT_CONSENT_TEXT);
-    expect(site.booking.consentTextSms).toBe(DEFAULT_SMS_CONSENT_TEXT);
+    expect(site.booking.consentTextSms).toBe(SMS_OPT_IN_TEXT);
 
     // A request that still says yes to a call (an old tab, a script) gets no call consent on this meeting.
     const { booking } = await createBooking(ctx, request({ phone: '+14155552671', consent: { sms: true, call: true } }));
-    expect(booking.consent).toMatchObject({ sms: true, call: false, text: DEFAULT_SMS_CONSENT_TEXT });
+    expect(booking.consent).toMatchObject({ sms: true, call: false, text: SMS_OPT_IN_TEXT });
     expect(booking.consent.text).not.toContain('call');
     expect((await listJobs(ctx)).filter((j) => j.channel === 'call')).toEqual([]);
     // Texts alone on a meeting that has a call: the same texts-only wording.
     const textsOnly = await createBooking(ctx, request({ slug: 'meeting', durationMin: 30, start: '2026-11-18T15:00:00.000Z', email: 'grace@example.com', phone: '+14155552672', consent: { sms: true, call: false } }));
-    expect(textsOnly.booking.consent).toMatchObject({ sms: true, call: false, text: DEFAULT_SMS_CONSENT_TEXT });
+    expect(textsOnly.booking.consent).toMatchObject({ sms: true, call: false, text: SMS_OPT_IN_TEXT });
 
-    // Wording the owner wrote is theirs, and is shown and kept as written.
+    // Wording the owner wrote is theirs: it goes with the call, as written with its names filled in. The text
+    // checkbox keeps its fixed sentence.
     const own = await getSite(ctx);
     await saveSite(ctx, { ...own, booking: { ...own.booking, consentText: 'You agree to hear from {{host_first_name}} about this meeting.' } });
-    expect((await toPublicSite(ctx)).booking.consentTextSms).toBe('You agree to hear from {{host_first_name}} about this meeting.');
+    expect((await toPublicSite(ctx)).booking.consentTextSms).toBe(SMS_OPT_IN_TEXT);
     const custom = await createBooking(ctx, request({ start: '2026-11-18T16:00:00.000Z', email: 'alan@example.com', phone: '+14155552673', consent: { sms: true, call: false } }));
-    expect(custom.booking.consent.text).toBe('You agree to hear from Jimi about this meeting.');
+    expect(custom.booking.consent.text).toBe(SMS_OPT_IN_TEXT);
+    const customCall = await createBooking(ctx, request({ slug: 'meeting', durationMin: 30, start: '2026-11-19T15:00:00.000Z', email: 'ida@example.com', phone: '+14155552674', consent: { sms: false, call: true } }));
+    expect(customCall.booking.consent.text).toBe('You agree to hear from Jimi about this meeting.');
     await ctx.settle();
   });
 

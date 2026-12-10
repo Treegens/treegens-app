@@ -9,7 +9,8 @@ import { handle } from '../../server/api';
 import { integrationsStatus, runIntegrationTest, updateIntegrations } from '../../server/lib/admin/integrations';
 import { createBooking } from '../../server/lib/booking';
 import type { Env } from '../../server/lib/ctx';
-import { getBooking, getCall, getSecrets, getSite, getStoredSecrets, listJobs, saveSecrets, updateHost, updateSite } from '../../server/lib/repo';
+import { getBooking, getCall, getEventTypeBySlug, getSecrets, getSite, getStoredSecrets, listJobs, saveEventType, saveSecrets, updateHost, updateSite } from '../../server/lib/repo';
+import { runDueJobs } from '../../server/lib/jobs';
 import { sendSms } from '../../server/lib/sms';
 import { checkTelnyxSignature, telnyxVoice } from '../../server/lib/telnyx';
 import { blockNumber, computeTwilioSignature, isNumberBlocked } from '../../server/lib/twilio';
@@ -35,7 +36,7 @@ const KEY = telnyxKeyPair();
 const ACCOUNT_SID = mockTelnyxAccountSid(API_KEY);
 
 function telnyxSecrets(over: Partial<NonNullable<Secrets['telnyx']>> = {}): NonNullable<Secrets['telnyx']> {
-  return { apiKey: API_KEY, applicationId: APP_ID, fromNumber: TELNYX_NUMBER, publicKey: KEY.publicKey, messagingProfileId: PROFILE, ...over };
+  return { apiKey: API_KEY, applicationId: APP_ID, fromNumber: TELNYX_NUMBER, publicKey: KEY.publicKey, messagingProfileId: PROFILE, smsEnabled: true, ...over };
 }
 
 interface World {
@@ -483,6 +484,153 @@ describe('someone calls the Telnyx number', () => {
   });
 });
 
+// ───────────────────────── keywords, places, switches ─────────────────────────
+
+describe('HELP, START and what Telnyx already answered', () => {
+  it('answers HELP and INFO with who texts, why, and how to stop', async () => {
+    const w = await world();
+    const before = w.net.telnyx().length;
+    await post(w, telnyxEvent('/telnyx/sms', inboundText(PHONE, TELNYX_NUMBER, 'HELP', '11111111-1111-4111-8111-111111111111'), KEY, w.ctx.now()));
+    await post(w, telnyxEvent('/telnyx/sms', inboundText(PHONE, TELNYX_NUMBER, 'info', '22222222-2222-4222-8222-222222222222'), KEY, w.ctx.now()));
+    await w.ctx.settle();
+    const replies = w.net.telnyx().slice(before).map((r) => r.json!.text as string);
+    expect(replies).toHaveLength(2);
+    for (const text of replies) {
+      expect(text).toMatch(/^Treely: appointment reminder texts for meetings booked/);
+      expect(text).toContain('Reply STOP to opt out.');
+    }
+  });
+
+  it('START and UNSTOP lift a STOP and say so; YES lifts the text block', async () => {
+    const w = await world();
+    await blockNumber(w.ctx, PHONE, ['sms', 'call']);
+    const before = w.net.telnyx().length;
+    await post(w, telnyxEvent('/telnyx/sms', inboundText(PHONE, TELNYX_NUMBER, 'UNSTOP', '33333333-3333-4333-8333-333333333333'), KEY, w.ctx.now()));
+    await w.ctx.settle();
+    expect(await isNumberBlocked(w.ctx, PHONE, 'sms')).toBe(false);
+    expect(await isNumberBlocked(w.ctx, PHONE, 'call')).toBe(false);
+    const replies = w.net.telnyx().slice(before);
+    expect(replies).toHaveLength(1);
+    expect(replies[0].json!.text).toContain('you will get appointment reminder texts again');
+  });
+
+  it('does not answer a second time when Telnyx already answered the keyword, but still records it', async () => {
+    const w = await world();
+    await blockNumber(w.ctx, PHONE, ['sms']);
+    const before = w.net.telnyx().length;
+    const event = inboundText(PHONE, TELNYX_NUMBER, 'START', '44444444-4444-4444-8444-444444444444');
+    (event.data as { payload: Record<string, unknown> }).payload.autoresponse_type = 'opt_in';
+    await post(w, telnyxEvent('/telnyx/sms', event, KEY, w.ctx.now()));
+    await w.ctx.settle();
+    expect(await isNumberBlocked(w.ctx, PHONE, 'sms')).toBe(false);
+    expect(w.net.telnyx().slice(before)).toHaveLength(0);
+  });
+});
+
+describe('Telnyx reaches the US and Canada only', () => {
+  it('refuses a text to a number elsewhere or a premium 900 number, and sends to Canada', async () => {
+    const w = await world();
+    const before = w.net.telnyx().length;
+    expect(await sendSms(w.ctx, { to: '+33612345678', body: 'hi' })).toMatchObject({ ok: false, skipped: 'outside_us_canada' });
+    expect(await sendSms(w.ctx, { to: '+19005550123', body: 'hi' })).toMatchObject({ ok: false });
+    expect(await sendSms(w.ctx, { to: '+19765550123', body: 'hi' })).toMatchObject({ ok: false });
+    expect(w.net.telnyx().slice(before)).toHaveLength(0);
+    expect(await sendSms(w.ctx, { to: '+14165550123', body: 'hi' })).toMatchObject({ ok: true, provider: 'telnyx' });
+  });
+
+  it('places no call outside the US and Canada and says why on the booking', async () => {
+    const w = await world();
+    const booking = await book(w.ctx, { phone: '+33612345678' });
+    expect(await startReminderCall(w.ctx, { booking, purpose: 'reminder' })).toMatchObject({ ok: false, skipped: 'outside_us_canada' });
+    expect(w.net.telnyx().filter((r) => r.url.endsWith('/Calls'))).toHaveLength(0);
+    // Through the reminder schedule, the reason lands on the booking's timeline.
+    w.ctx.clock.set('2026-11-18T13:56:00.000Z');
+    await runDueJobs(w.ctx);
+    const entry = (await getBooking(w.ctx, booking.id))!.timeline.find((t) => t.type === 'reminder_call_skipped');
+    expect(entry?.detail).toContain('calls and texts through Telnyx only go to numbers in the US and Canada');
+    // A Canadian number is fine.
+    expect(await startReminderCall(w.ctx, { booking, purpose: 'test', to: '+14165550123' })).toMatchObject({ ok: true, provider: 'telnyx' });
+  });
+});
+
+describe('the Telnyx text switch (off until 10DLC approval)', () => {
+  it('is off unless switched on: a reminder text then ends quietly with the reason on the booking, and calls still go', async () => {
+    const w = await world({ secrets: { telnyx: telnyxSecrets({ smsEnabled: undefined }), phone: { provider: 'telnyx' } } });
+    const booking = await book(w.ctx);
+    expect(w.net.telnyx().filter((r) => r.url.endsWith('/messages'))).toHaveLength(0);
+    w.ctx.clock.set('2026-11-18T13:46:00.000Z');
+    await runDueJobs(w.ctx);
+    expect(w.net.telnyx().filter((r) => r.url.endsWith('/messages'))).toHaveLength(0);
+    const entry = (await getBooking(w.ctx, booking.id))!.timeline.find((t) => t.type === 'reminder_sms_skipped');
+    expect(entry?.detail).toBe('texts switched off until 10DLC approval');
+    expect((await integrationsStatus(w.ctx)).telnyx?.smsEnabled).toBe(false);
+    // Calls are not affected.
+    expect(await startReminderCall(w.ctx, { booking: (await getBooking(w.ctx, booking.id))!, purpose: 'reminder' })).toMatchObject({ ok: true, provider: 'telnyx' });
+  });
+
+  it('TELNYX_SMS_ENABLED decides for the default account, over what is saved', async () => {
+    const off = await world({ env: { overrides: { telnyxSmsEnabled: 'false' } } });
+    expect(await sendSms(off.ctx, { to: PHONE, body: 'hi' })).toMatchObject({ ok: false, skipped: 'sms_switched_off' });
+    await expect(updateIntegrations(off.ctx, { telnyx: { smsEnabled: true } })).rejects.toMatchObject({ status: 422 });
+    const on = await world({ secrets: { telnyx: telnyxSecrets({ smsEnabled: undefined }), phone: { provider: 'telnyx' } }, env: { overrides: { telnyxSmsEnabled: 'true' } } });
+    expect(await sendSms(on.ctx, { to: PHONE, body: 'hi' })).toMatchObject({ ok: true, provider: 'telnyx' });
+    expect((await integrationsStatus(on.ctx)).environment.telnyx?.smsEnabled).toBe(true);
+  });
+});
+
+describe('texts a day and an hour before, through Telnyx', () => {
+  it('a meeting type can send texts at 24 hours and 1 hour, and both go out through Telnyx', async () => {
+    const w = await world();
+    const intro = (await getEventTypeBySlug(w.ctx, 'intro'))!;
+    await saveEventType(w.ctx, {
+      ...intro,
+      reminders: [
+        { id: 'rem_sms_24h', enabled: true, channel: 'sms', audience: 'invitee', trigger: 'before_start', offsetMinutes: 1440 },
+        { id: 'rem_sms_1h', enabled: true, channel: 'sms', audience: 'invitee', trigger: 'before_start', offsetMinutes: 60 },
+      ],
+    });
+    await book(w.ctx);
+    const texts = () => w.net.telnyx().filter((r) => r.url.endsWith('/messages') && r.json!.to === PHONE);
+    const confirmations = texts().length;
+    w.ctx.clock.set('2026-11-17T14:01:00.000Z');
+    await runDueJobs(w.ctx);
+    expect(texts()).toHaveLength(confirmations + 1);
+    w.ctx.clock.set('2026-11-18T13:01:00.000Z');
+    await runDueJobs(w.ctx);
+    expect(texts()).toHaveLength(confirmations + 2);
+    expect(texts().at(-1)!.json).toMatchObject({ from: TELNYX_NUMBER, messaging_profile_id: PROFILE });
+  });
+});
+
+describe('Telnyx webhooks without our call id', () => {
+  it('our own reminder call answered through the voice URL gets the live reminder, not the "nobody here" message', async () => {
+    const w = await world();
+    const { callId, base } = await ringing(w);
+    const res = await post(w, telnyxForm('/telnyx/voice/inbound', { ...base, CallStatus: 'in-progress', Direction: 'outbound-api' }, KEY, w.ctx.now()));
+    expect(res.status).toBe(200);
+    expect(res.xml).toContain('<Gather');
+    expect(spoken(res.xml)).not.toContain('nobody can take your call');
+    expect((await getCall(w.ctx, callId))!.status).toBe('in_progress');
+  });
+
+  it('a call from our number we know nothing about just ends', async () => {
+    const w = await world();
+    const res = await post(w, telnyxForm('/telnyx/voice/inbound', { CallSid: 'v3:unknown00001', AccountSid: ACCOUNT_SID, From: TELNYX_NUMBER, To: PHONE }, KEY, w.ctx.now()));
+    expect(res.xml).toMatch(/<Response><Hangup\/><\/Response>$/);
+  });
+
+  it('a status at the bare status address updates the call it names', async () => {
+    const w = await world();
+    const { callId, base } = await ringing(w);
+    // A status for some other call changes nothing.
+    await post(w, telnyxForm('/telnyx/voice/status', { CallSid: 'v3:someoneelse01', AccountSid: ACCOUNT_SID, From: TELNYX_NUMBER, To: '+14155550000', CallStatus: 'completed' }, KEY, w.ctx.now()));
+    expect(await getCall(w.ctx, callId)).toMatchObject({ status: 'queued', ended: false });
+    const res = await post(w, telnyxForm('/telnyx/voice/status', { ...base, CallStatus: 'no-answer', CallDuration: '0' }, KEY, w.ctx.now()));
+    expect(res.status).toBeLessThan(300);
+    expect(await getCall(w.ctx, callId)).toMatchObject({ status: 'no_answer', ended: true });
+  });
+});
+
 // ───────────────────────── switching ─────────────────────────
 
 describe('choosing the phone service', () => {
@@ -514,6 +662,10 @@ describe('choosing the phone service', () => {
 
     const telnyx = await updateIntegrations(w.ctx, { phone: { provider: 'telnyx' } });
     expect(telnyx.phone).toEqual({ provider: 'telnyx', configured: true, calls: true, fromNumber: TELNYX_NUMBER });
+    // Texts through Telnyx start switched off (10DLC approval comes first).
+    expect(telnyx.telnyx?.smsEnabled).toBe(false);
+    expect(await sendSms(w.ctx, { to: PHONE, body: 'off' })).toMatchObject({ ok: false, skipped: 'sms_switched_off' });
+    expect((await updateIntegrations(w.ctx, { telnyx: { smsEnabled: true } })).telnyx?.smsEnabled).toBe(true);
     await sendSms(w.ctx, { to: PHONE, body: 'two' });
     expect(w.net.sent.at(-1)!.url).toBe('https://api.telnyx.com/v2/messages');
     // Both services keep their details; the API key is stored sealed.
@@ -543,11 +695,14 @@ describe('choosing the phone service', () => {
 
   it('takes Telnyx values from the environment too, for the default account', async () => {
     const w = await world({
-      secrets: { phone: { provider: 'telnyx' } },
-      env: { overrides: { telnyxApiKey: API_KEY, telnyxApplicationId: APP_ID, telnyxFromNumber: TELNYX_NUMBER, telnyxPublicKey: KEY.publicKey } },
+      secrets: {},
+      env: { overrides: { telnyxApiKey: API_KEY, telnyxApplicationId: APP_ID, telnyxFromNumber: TELNYX_NUMBER, telnyxPublicKey: KEY.publicKey, telnyxSmsEnabled: 'true' } },
     });
     expect((await getSecrets(w.ctx)).telnyx).toMatchObject({ apiKey: API_KEY, applicationId: APP_ID });
-    expect(await getStoredSecrets(w.ctx)).toEqual({ phone: { provider: 'telnyx' } });
+    // TELNYX_API_KEY alone puts Telnyx in use for the default account; nothing is written to storage.
+    expect(await getStoredSecrets(w.ctx)).toEqual({});
+    expect((await integrationsStatus(w.ctx)).phone?.provider).toBe('telnyx');
+    await expect(updateIntegrations(w.ctx, { phone: { provider: 'twilio' } })).rejects.toMatchObject({ status: 422 });
     expect((await integrationsStatus(w.ctx)).environment.telnyx).toMatchObject({ apiKey: true, applicationId: true, fromNumber: true, publicKey: true, messagingProfileId: false });
     expect(await sendSms(w.ctx, { to: PHONE, body: 'from env' })).toMatchObject({ ok: true, provider: 'telnyx' });
   });
